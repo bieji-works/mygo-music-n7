@@ -92,7 +92,7 @@ var black = ui.RGB(0, 0, 0)
 func (a *app) turntable(c *ui.Context, art *artwork, size float32, tint ui.Color) {
 	pl := a.pl
 	bmp := bitmap(art)
-	parts := retroBitmaps()
+	parts := vinylBitmaps()
 	radius := a.npRadius(c, 16, size)
 	deck := ui.Box(c.Key("turntable")).Fill().Radius(radius).Shadow(0, 30, 60, -12, ui.RGBA(0, 0, 0, 0.6))
 	on := float32(0)
@@ -197,7 +197,7 @@ func (a *app) turntable(c *ui.Context, art *artwork, size float32, tint ui.Color
 // tape wound off the left one onto the right one as the song goes.
 func (a *app) cassette(c *ui.Context, tr *music.Track, art *artwork, size float32, tint ui.Color) {
 	bmp := bitmap(art)
-	parts := retroBitmaps()
+	parts := cassetteBitmaps()
 	w, h := size, size*tapeHeight
 	pen := ui.Hex("#1d2a6b")
 	ui.Column(c).Fill().Center().Children(func() {

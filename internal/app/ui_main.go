@@ -585,6 +585,12 @@ func (a *app) loadPlaylist(lib *library, id string, thenPlay bool) {
 				return
 			}
 			lib.playlists[id], lib.plAt[id] = pl, at
+			trimCache(lib.playlists, 24, id)
+			for k := range lib.plAt {
+				if _, ok := lib.playlists[k]; !ok {
+					delete(lib.plAt, k)
+				}
+			}
 			if thenPlay {
 				a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
 			}
@@ -610,6 +616,12 @@ func (a *app) freshenPlaylist(lib *library, id string) {
 				return
 			}
 			lib.playlists[id], lib.plAt[id] = pl, at
+			trimCache(lib.playlists, 24, id)
+			for k := range lib.plAt {
+				if _, ok := lib.playlists[k]; !ok {
+					delete(lib.plAt, k)
+				}
+			}
 		})
 	}()
 }

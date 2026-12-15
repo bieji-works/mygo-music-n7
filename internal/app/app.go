@@ -360,6 +360,9 @@ func (a *app) closeSources() {
 
 // Run runs the app until it quits.
 func Run() error {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(160 << 20)
+	}
 	if runtime.GOOS == "android" {
 		n7car.InstallSystemProxy()
 		// Keep the existing app-private data when the display name changes.
@@ -392,8 +395,11 @@ func Run() error {
 		a.settings.applyAppearance()
 		i18n.SetLanguage(i18n.Resolve(a.settings.Language, systemLanguages()))
 		a.npPane = a.lyricsPaneChosen()
-		if a.settings.PlayerStyle != "" {
-			go retroBitmaps() // rendered before Now Playing first shows them
+		switch a.settings.PlayerStyle {
+		case "vinyl":
+			go vinylBitmaps() // rendered before Now Playing first shows it
+		case "cassette":
+			go cassetteBitmaps()
 		}
 		a.makeSources()
 		// Before the window: on Windows it lays out its content as it is

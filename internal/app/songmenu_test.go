@@ -181,3 +181,34 @@ func TestSongMenuDownloadsOnlyWhatStreams(t *testing.T) {
 	}
 	tt.CloseMenu()
 }
+
+// A song's menu puts it after the song playing, or at the end of the queue.
+func TestSongMenuQueues(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]music.Track{song("1", "一张相片"), song("2", "宝船")})
+	a.playlists["42"] = &music.Playlist{ID: "42", Name: "飙升榜", Tracks: []music.Track{song("3", "晴天"), song("4", "夜曲")}}
+	a.route = route{page: pagePlaylist, src: "fake", id: "42"}
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+
+	for _, c := range []struct{ song, item string }{{"夜曲", "Add to Queue"}, {"晴天", "Play Next"}} {
+		if err := tt.RightClick(c.song); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem(c.item); err != nil {
+			t.Fatalf("%v; the menu shows %q", err, tt.Menu())
+		}
+		tt.Frame()
+	}
+	order, _ := a.pl.PlayOrder()
+	var names []string
+	for _, i := range order {
+		names = append(names, a.pl.Queue()[i].Name)
+	}
+	if want := []string{"一张相片", "晴天", "宝船", "夜曲"}; strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("the queue is %v, want %v", names, want)
+	}
+	if a.pl.Current().Name != "一张相片" {
+		t.Errorf("playing %s", a.pl.Current().Name)
+	}
+}

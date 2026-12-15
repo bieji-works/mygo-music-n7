@@ -121,9 +121,12 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 	// the bar, built before it, hid its own cover in this frame, and
 	// shows it from the next.
 	if t <= 0 && !open && was <= 0 || a.pl.Current() == nil {
-		// Closed: nothing to paint or click.
+		// Closed: nothing to paint or click, release backdrop canvases.
 		layer.Invisible()
 		a.queueAt, a.wallState.track = -1, ""
+		a.backdropCache.canvas = nil
+		a.backdropCache.before = nil
+		a.backdropCache.art = nil
 		return
 	}
 	switch {
@@ -715,6 +718,26 @@ type linesStyle struct {
 	quiet      bool
 }
 
+// wordNextWait returns how long until a word in words changes brightness:
+// 50ms while a word is actively lighting up, the wait until the next word
+// starts, or -1 once all words have finished lighting.
+func wordNextWait(words []lyrics.Word, pos time.Duration) time.Duration {
+	next := time.Duration(-1)
+	for _, w := range words {
+		end := max(w.End, w.Start+50*time.Millisecond)
+		if pos >= w.Start && pos < end {
+			return 50 * time.Millisecond
+		}
+		if pos < w.Start {
+			d := w.Start - pos
+			if next < 0 || d < next {
+				next = d
+			}
+		}
+	}
+	return next
+}
+
 // timedLines fills scroll with lines that follow the track playing at
 // pos: the line at cur lit, and brought to a third of the way down once
 // it changes, but none with cur -1 before the first; a click on one seeks
@@ -763,8 +786,14 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 									ui.Text(c.Key(wi), wd.Text).TextColor(white.Alpha(0.38 + 0.62*lit))
 								}
 							})
-							if pl.Playing() {
-								c.AnimationFrame()
+							if pl.Playing() && !st.quiet {
+								if wait := wordNextWait(l.Words, pos); wait >= 0 {
+									if wait <= 50*time.Millisecond {
+										c.AnimationFrame()
+									} else {
+										c.After(wait + 5*time.Millisecond)
+									}
+								}
 							}
 						} else {
 							ui.Text(c, l.Text).Lang(lang).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(-0.4).TextColor(white)

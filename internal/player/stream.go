@@ -688,7 +688,12 @@ type measured struct {
 
 func newSpectrum(rate int) *spectrum {
 	n := max(16, int(int64(rate)*int64(spectrumKeep/time.Second)/fftSize)+1)
-	s := &spectrum{rate: rate, ring: make([]measured, n), accAt: -1}
+	s := &spectrum{
+		rate:  rate,
+		ring:  make([]measured, n),
+		acc:   make([]float32, 0, fftSize),
+		accAt: -1,
+	}
 	for i := range s.ring {
 		s.ring[i].chunk = -1
 	}
@@ -776,9 +781,45 @@ func (s *spectrum) at(frame int64) ([Bands]float32, bool) {
 	return m.bands, true
 }
 
+var fftTable = sync.OnceValues(func() (rev [fftSize]int, twiddle [fftSize / 2]complex128) {
+	for i, j := 1, 0; i < fftSize; i++ {
+		bit := fftSize >> 1
+		for ; j&bit != 0; bit >>= 1 {
+			j ^= bit
+		}
+		j ^= bit
+		rev[i] = j
+	}
+	for k := range twiddle {
+		angle := -2 * math.Pi * float64(k) / float64(fftSize)
+		sin, cos := math.Sincos(angle)
+		twiddle[k] = complex(cos, sin)
+	}
+	return rev, twiddle
+})
+
 // fft transforms x in place; len(x) is a power of two.
 func fft(x []complex128) {
 	n := len(x)
+	if n == fftSize {
+		rev, twiddle := fftTable()
+		for i := 1; i < n; i++ {
+			if j := rev[i]; i < j {
+				x[i], x[j] = x[j], x[i]
+			}
+		}
+		for size := 2; size <= n; size <<= 1 {
+			half := size >> 1
+			step := n / size
+			for start := 0; start < n; start += size {
+				for k := range half {
+					a, b := x[start+k], x[start+k+half]*twiddle[k*step]
+					x[start+k], x[start+k+half] = a+b, a-b
+				}
+			}
+		}
+		return
+	}
 	for i, j := 1, 0; i < n; i++ {
 		bit := n >> 1
 		for ; j&bit != 0; bit >>= 1 {

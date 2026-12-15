@@ -469,4 +469,8 @@ var zhCN = map[string]string{
 	"Couldn't delete file: %s":                                      "删除文件失败：%s",
 	"Deleting…":                                                     "正在删除…",
 	"Restore Hidden (%d)":                                           "恢复已移除歌曲（%d）",
+	"Play Next":                                                     "下一首播放",
+	"Add to Queue":                                                  "添加到播放队列",
+	"Playing next":                                                  "将在下一首播放",
+	"Added to the queue":                                            "已添加到播放队列",
 }

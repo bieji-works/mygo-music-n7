@@ -35,6 +35,7 @@ func (a *app) loadBrowse(lib *library, page string, again bool) {
 	if d == nil {
 		d = &browseData{}
 		lib.browses[page] = d
+		trimCache(lib.browses, 24, page)
 	}
 	if d.loading || d.page != nil && !again && time.Since(d.at) <= listsFresh {
 		return

@@ -66,13 +66,12 @@ type artCache struct {
 }
 
 // artLimit is how many bytes of covers the cache keeps. A cover keeps its
-// data, some 50–100 KB for Now Playing's and a few for a row's, so this
-// is thousands: going back to a page shows its covers as they were,
-// however long ago it showed them, rather than loading them again.
-const artLimit = 64 << 20
+// compressed data, some 50–100 KB for Now Playing's and a few KB for a row's,
+// so 24 MB still holds hundreds of covers while keeping heap memory bounded.
+const artLimit = 24 << 20
 
 func newArtCache(post func(func())) *artCache {
-	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, loads: map[string]*artLoad{}, sources: map[string]*artSource{}, sem: make(chan struct{}, 8), pixels: newPixelBudget(decodePixels), post: post, now: time.Now, limit: artLimit}
+	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, loads: map[string]*artLoad{}, sources: map[string]*artSource{}, sem: make(chan struct{}, 4), pixels: newPixelBudget(decodePixels), post: post, now: time.Now, limit: artLimit}
 }
 
 // add keeps a cover, and drops those asked for least recently once the
@@ -211,12 +210,16 @@ func (c *artCache) letGo(key string, l *artLoad) {
 	if l.n--; l.n > 0 {
 		return
 	}
+	l.img = nil
 	if c.loads[key] == l {
 		delete(c.loads, key)
 	}
 	s := l.src
-	if s.n--; s.n == 0 && c.sources[s.url] == s {
-		delete(c.sources, s.url)
+	if s.n--; s.n == 0 {
+		s.data = nil
+		if c.sources[s.url] == s {
+			delete(c.sources, s.url)
+		}
 	}
 }
 
@@ -247,10 +250,9 @@ func (c *artCache) load(key string, l *artLoad) {
 
 // decodePixels is how many pixels of covers decode at once: a cover as a
 // source gives it can be 3000 pixels across, which decodes into some
-// 25 MB before it shrinks to a row's, and eight of those at once took
-// hundreds of megabytes. Small covers decode eight at a time as before;
-// covers that big, two or three.
-const decodePixels = 24 << 20
+// 25 MB before it shrinks to a row's. Keeping the concurrent decode budget
+// to 12M pixels caps transient RGBA spikes to ~48 MB.
+const decodePixels = 12 << 20
 
 // coverPixels returns how many pixels the cover of data has, or 0 if its
 // header doesn't say.
@@ -268,7 +270,7 @@ func coverPixels(data []byte) int {
 // minutes, which the system counts as the app's all that while.
 const (
 	tidyAfter  = 3 * time.Second
-	tidyPixels = 32 << 20
+	tidyPixels = 16 << 20
 )
 
 // tidyUp has the heap the covers decoded took go back to the system, once
@@ -334,7 +336,7 @@ func (b *pixelBudget) give(n int) {
 
 // artRelease is how long a cover keeps its pixels once loaded: past the
 // frame that first shows it, and the smaller copies it shows from there.
-const artRelease = 2 * time.Second
+const artRelease = 500 * time.Millisecond
 
 // artOf decodes the data of a cover to show at px, as a bitmap to draw and an
 // image to measure, with the bytes of its data. One much bigger than it shows

@@ -137,3 +137,46 @@ func TestRetroPlayerPausedFrameBudget(t *testing.T) {
 		}
 	}
 }
+
+// Once a lyric line's last word has been sung, the karaoke word loop stops
+// asking for frames until the next line starts instead of ticking continuously.
+func TestLyricsIdleAfterLineEnds(t *testing.T) {
+	a, tt, _ := playingApp()
+	a.settings.Smoke = false
+	a.nowPlaying, a.npPane = true, paneLyrics
+	settled(tt)
+	// Line 1 runs from 10s to 15s, next line starts at 20s.
+	if n := framesAt(a, tt, 16*time.Second); n > 3 {
+		t.Errorf("lyrics after line ended: %d frames a second, want <= 3", n)
+	}
+}
+
+// Closing Now Playing releases cached backdrop canvases so GPU and heap memory
+// return to baseline while browsing.
+func TestBackdropReleasedWhenNowPlayingCloses(t *testing.T) {
+	a, tt, _ := coverApp(t)
+	tt.Frame()
+	if a.backdropCache.canvas == nil {
+		t.Fatal("backdrop canvas was not created while Now Playing was open")
+	}
+	a.nowPlaying = false
+	settled(tt)
+	if a.backdropCache.canvas != nil || a.backdropCache.before != nil {
+		t.Error("backdrop canvases were retained after Now Playing closed")
+	}
+}
+
+// trimCache caps cached pages to the limit while always preserving the active key.
+func TestTrimCacheBoundsSize(t *testing.T) {
+	m := map[int]string{}
+	for i := range 40 {
+		m[i] = "page"
+		trimCache(m, 24, i)
+	}
+	if len(m) != 24 {
+		t.Fatalf("len(m) = %d, want 24", len(m))
+	}
+	if _, ok := m[39]; !ok {
+		t.Error("active key was evicted")
+	}
+}

@@ -267,7 +267,7 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 	box.Children(func() {
 		text := ui.Text(c.Key("body"), word.Text).FontSize(f).FontWeight(800).NoWrap().TextColor(color)
 		if blur > 0.3 {
-			text.Blur(blur)
+			text.Blur(float32(math.Round(float64(blur)*2) / 2))
 		}
 		if glow > 0.01 {
 			// The glow: the word again, in light, blurred around it.

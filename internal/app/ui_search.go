@@ -63,6 +63,7 @@ func (a *app) loadSearch(r route, again bool) {
 	}
 	d := &searchData{}
 	lib.searches[r] = d
+	trimCache(lib.searches, 12, r)
 	a.moreResults(lib, r, d)
 }
 

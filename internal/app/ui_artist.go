@@ -90,6 +90,7 @@ func (a *app) loadArtist(lib *library, id string) {
 	if d == nil {
 		d = &artistData{}
 		lib.artists[id] = d
+		trimCache(lib.artists, 24, id)
 	}
 	if d.page != nil || d.loading {
 		return

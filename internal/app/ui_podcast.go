@@ -26,6 +26,7 @@ func (a *app) loadShow(lib *library, id string) {
 	if d == nil {
 		d = &showData{}
 		lib.shows[id] = d
+		trimCache(lib.shows, 24, id)
 	}
 	if !d.page.loaded {
 		a.loadEpisodes(lib, id)

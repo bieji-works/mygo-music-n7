@@ -22,6 +22,7 @@ func (a *app) loadAlbum(lib *library, id string) {
 	if d == nil {
 		d = &albumData{}
 		lib.albums[id] = d
+		trimCache(lib.albums, 24, id)
 	}
 	if d.album != nil || d.loading {
 		return

@@ -117,6 +117,22 @@ func newLibrary(src music.Source) *library {
 	return lib
 }
 
+// trimCache caps a page cache map to limit entries, always preserving keep.
+func trimCache[K comparable, V any](m map[K]V, limit int, keep K) {
+	if len(m) <= limit {
+		return
+	}
+	for k := range m {
+		if k == keep {
+			continue
+		}
+		delete(m, k)
+		if len(m) <= limit {
+			return
+		}
+	}
+}
+
 // forget drops what was loaded of the source, whose answers may have changed.
 func (l *library) forget() {
 	l.playlists = map[string]*music.Playlist{}

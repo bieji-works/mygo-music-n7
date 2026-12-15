@@ -770,19 +770,31 @@ func renderHub() *image.RGBA {
 	})
 }
 
-// retroArt is what the players are made of, rendered once.
-type retroArt struct {
-	deck, arm, armShadow, cassette, hub *ui.Bitmap
+// vinylArt and cassetteArt hold each retro player's bitmaps separately so
+// using one style never renders or keeps the other's high-resolution textures.
+type vinylArt struct {
+	deck, arm, armShadow *ui.Bitmap
 }
 
-var retroBitmaps = sync.OnceValue(func() retroArt {
-	var art retroArt
+type cassetteArt struct {
+	cassette, hub *ui.Bitmap
+}
+
+var vinylBitmaps = sync.OnceValue(func() vinylArt {
+	var art vinylArt
 	var wg sync.WaitGroup
 	wg.Go(func() { art.deck = ui.NewBitmap(renderDeck()) })
 	wg.Go(func() {
 		arm := renderArm()
 		art.arm, art.armShadow = ui.NewBitmap(arm), ui.NewBitmap(blurAlpha(arm, 9))
 	})
+	wg.Wait()
+	return art
+})
+
+var cassetteBitmaps = sync.OnceValue(func() cassetteArt {
+	var art cassetteArt
+	var wg sync.WaitGroup
 	wg.Go(func() { art.cassette = ui.NewBitmap(renderCassette()) })
 	wg.Go(func() { art.hub = ui.NewBitmap(renderHub()) })
 	wg.Wait()

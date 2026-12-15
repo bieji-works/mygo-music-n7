@@ -563,3 +563,25 @@ func TestSpectrumKeepsRecentChunks(t *testing.T) {
 		t.Error("what plays after a seek back isn't measured")
 	}
 }
+
+// The precomputed-table FFT matches the direct DFT on a multi-tone signal.
+func TestFFTMatchesDFT(t *testing.T) {
+	in := make([]complex128, fftSize)
+	for i := range in {
+		v := math.Sin(2*math.Pi*7*float64(i)/fftSize) + 0.4*math.Cos(2*math.Pi*31*float64(i)/fftSize)
+		in[i] = complex(v, 0)
+	}
+	got := append([]complex128(nil), in...)
+	fft(got)
+	for _, k := range []int{0, 1, 7, 31, 128, fftSize - 7} {
+		var want complex128
+		for n, x := range in {
+			angle := -2 * math.Pi * float64(k*n) / fftSize
+			sin, cos := math.Sincos(angle)
+			want += x * complex(cos, sin)
+		}
+		if diff := math.Hypot(real(got[k]-want), imag(got[k]-want)); diff > 1e-8 {
+			t.Errorf("bin %d: got %v, want %v (diff %g)", k, got[k], want, diff)
+		}
+	}
+}
