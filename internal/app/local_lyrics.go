@@ -82,6 +82,17 @@ func buildLocalSearchQuery(title, artist string) string {
 	return t
 }
 
+const (
+	localMatchNoResultCooldown = 6 * time.Hour
+	localMatchErrorCooldown    = 45 * time.Second
+	localMatchTriedLimit       = 500
+)
+
+var (
+	localMatchNow         = time.Now
+	localLyricsHTTPClient = &http.Client{Timeout: 8 * time.Second}
+)
+
 func (a *app) recognizingLocalLyrics(tr *music.Track) bool {
 	return tr != nil && tr.Source == local.ID && a.localLyricsBusy != nil && a.localLyricsBusy[tr.ID]
 }
@@ -94,16 +105,14 @@ func (a *app) maybeAutoRecognizeLocalLyrics() {
 	if tr == nil || tr.Source != local.ID {
 		return
 	}
-	if a.localLyricsTried != nil && a.localLyricsTried[tr.ID] {
-		return
+	if a.localLyricsTried != nil {
+		if until, ok := a.localLyricsTried[tr.ID]; ok && localMatchNow().Before(until) {
+			return
+		}
 	}
 	if existing, err := a.local.Lyrics(tr.ID); err == nil && existing != nil && !lyrics.IsPlaceholder(lyrics.FromSource(existing)) {
 		return
 	}
-	if a.localLyricsTried == nil {
-		a.localLyricsTried = map[string]bool{}
-	}
-	a.localLyricsTried[tr.ID] = true
 	a.recognizeLocalLyrics(*tr, false)
 }
 
@@ -124,6 +133,14 @@ func (a *app) recognizeLocalLyrics(tr music.Track, manual bool) {
 		return
 	}
 	a.localLyricsBusy[tr.ID] = true
+	if !manual {
+		if a.localLyricsTried == nil {
+			a.localLyricsTried = map[string]time.Time{}
+		}
+		// Tentatively set short cooldown until the async lookup completes.
+		a.localLyricsTried[tr.ID] = localMatchNow().Add(localMatchErrorCooldown)
+		trimCache(a.localLyricsTried, localMatchTriedLimit, tr.ID)
+	}
 	if manual {
 		a.toast = T("Recognizing lyrics for this local song…")
 	}
@@ -139,7 +156,7 @@ func (a *app) recognizeLocalLyrics(tr music.Track, manual bool) {
 	trackPath := a.local.TrackPath(tr.ID)
 
 	go func() {
-		lrc, err := runLocalLyricsPipeline(tr, trackPath, plugins, cfg)
+		lrc, hadNetErr, err := runLocalLyricsPipelineWithStatus(tr, trackPath, plugins, cfg)
 		var parsed []lyrics.Line
 		if err == nil && lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
 			parsed = lyrics.FromSource(&music.Lyrics{LRC: lrc})
@@ -155,16 +172,33 @@ func (a *app) recognizeLocalLyrics(tr music.Track, manual bool) {
 		a.post(func() {
 			delete(a.localLyricsBusy, tr.ID)
 			if err != nil {
+				if a.localLyricsTried == nil {
+					a.localLyricsTried = map[string]time.Time{}
+				}
+				a.localLyricsTried[tr.ID] = localMatchNow().Add(localMatchErrorCooldown)
+				trimCache(a.localLyricsTried, localMatchTriedLimit, tr.ID)
 				if manual {
 					a.toast = Tf("Lyrics recognition failed: %s", err.Error())
 				}
 				return
 			}
 			if len(parsed) == 0 {
+				if a.localLyricsTried == nil {
+					a.localLyricsTried = map[string]time.Time{}
+				}
+				cd := localMatchNoResultCooldown
+				if hadNetErr {
+					cd = localMatchErrorCooldown
+				}
+				a.localLyricsTried[tr.ID] = localMatchNow().Add(cd)
+				trimCache(a.localLyricsTried, localMatchTriedLimit, tr.ID)
 				if manual {
 					a.toast = T("No lyrics found for this local song")
 				}
 				return
+			}
+			if a.localLyricsTried != nil {
+				delete(a.localLyricsTried, tr.ID)
 			}
 			a.pl.ApplyLyrics(tr, parsed)
 			a.toast = T("Lyrics saved for this local song")
@@ -197,12 +231,18 @@ func sourceLyricsToLRC(l *music.Lyrics) string {
 }
 
 func runLocalLyricsPipeline(tr music.Track, trackPath string, plugins []music.Source, cfg settings) (string, error) {
+	lrc, _, err := runLocalLyricsPipelineWithStatus(tr, trackPath, plugins, cfg)
+	return lrc, err
+}
+
+func runLocalLyricsPipelineWithStatus(tr music.Track, trackPath string, plugins []music.Source, cfg settings) (string, bool, error) {
 	title, artist := cleanLocalQuery(tr.Name, tr.ArtistNames())
 	query := buildLocalSearchQuery(title, artist)
 
 	// Tier 1: match synced lyrics from enabled online plugins, built-in Kugou public lyrics, or LRCLIB.
-	if lrc := matchOnlineLyrics(query, title, artist, tr.Length(), plugins); lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-		return lrc, nil
+	lrc, netErr := matchOnlineLyricsWithStatus(query, title, artist, tr.Length(), plugins)
+	if lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
+		return lrc, false, nil
 	}
 
 	// Optional domestic LLM tag cleanup when filename tags were too noisy.
@@ -220,8 +260,10 @@ func runLocalLyricsPipeline(tr music.Track, trackPath string, plugins []music.So
 	if apiKey != "" && baseURL != "" && (cfg.LocalLyricsProvider == "deepseek" || cfg.LocalLyricsProvider == "doubao" || cfg.LocalLyricsProvider == "custom") {
 		if nt, na := normalizeMetaWithLLM(baseURL, apiKey, model, tr.Name, tr.ArtistNames()); nt != "" {
 			nq := buildLocalSearchQuery(nt, na)
-			if lrc := matchOnlineLyrics(nq, nt, na, tr.Length(), plugins); lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-				return lrc, nil
+			if nlrc, nerr := matchOnlineLyricsWithStatus(nq, nt, na, tr.Length(), plugins); nlrc != "" && !lyrics.IsPlaceholderLRC(nlrc) {
+				return nlrc, false, nil
+			} else if nerr {
+				netErr = true
 			}
 		}
 	}
@@ -233,13 +275,13 @@ func runLocalLyricsPipeline(tr music.Track, trackPath string, plugins []music.So
 		}
 		lrc, err := transcribeAudioToLRC(baseURL, apiKey, model, trackPath, tr.Length(), title, artist)
 		if err != nil {
-			return "", err
+			return "", true, err
 		}
 		if lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-			return lrc, nil
+			return lrc, false, nil
 		}
 	}
-	return "", nil
+	return "", netErr, nil
 }
 
 func appendUniqueQuery(list []string, q string) []string {
@@ -256,40 +298,55 @@ func appendUniqueQuery(list []string, q string) []string {
 }
 
 func matchOnlineLyrics(query, title, artist string, dur time.Duration, plugins []music.Source) string {
+	lrc, _ := matchOnlineLyricsWithStatus(query, title, artist, dur, plugins)
+	return lrc
+}
+
+func matchOnlineLyricsWithStatus(query, title, artist string, dur time.Duration, plugins []music.Source) (string, bool) {
 	var queries []string
 	queries = appendUniqueQuery(queries, query)
 	if artist != "" && title != "" {
 		queries = appendUniqueQuery(queries, title)
 	}
 	if len(queries) == 0 {
-		return ""
+		return "", false
 	}
+	netErr := false
 	for _, q := range queries {
 		for _, src := range plugins {
 			res, err := src.Search(q, music.SearchTracks, 0)
-			if err != nil || res == nil || len(res.Tracks) == 0 {
+			if err != nil {
+				netErr = true
+				continue
+			}
+			if res == nil || len(res.Tracks) == 0 {
 				continue
 			}
 			for _, cand := range rankMatchedTracks(res.Tracks, title, artist, dur) {
 				l, err := src.Lyrics(cand.ID)
 				if err != nil {
+					netErr = true
 					continue
 				}
 				if lrc := sourceLyricsToLRC(l); lrc != "" {
-					return lrc
+					return lrc, false
 				}
 			}
 		}
 	}
-	if lrc := fetchKugouPublicLyrics(title, artist, dur); lrc != "" {
-		return lrc
+	if lrc, kerr := fetchKugouPublicLyricsStatus(title, artist, dur); lrc != "" {
+		return lrc, false
+	} else if kerr {
+		netErr = true
 	}
 	for _, q := range queries {
-		if lrc := fetchLRCLIB(q, title, artist, dur); lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-			return lrc
+		if lrc, lerr := fetchLRCLIBStatus(q, title, artist, dur); lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
+			return lrc, false
+		} else if lerr {
+			netErr = true
 		}
 	}
-	return ""
+	return "", netErr
 }
 
 func rankMatchedTracks(tracks []music.Track, title, artist string, dur time.Duration) []*music.Track {
@@ -339,16 +396,21 @@ func rankMatchedTracks(tracks []music.Track, title, artist string, dur time.Dura
 }
 
 func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
+	lrc, _ := fetchKugouPublicLyricsStatus(title, artist, dur)
+	return lrc
+}
+
+func fetchKugouPublicLyricsStatus(title, artist string, dur time.Duration) (string, bool) {
 	var keywords []string
 	if artist != "" && title != "" {
 		keywords = appendUniqueQuery(keywords, artist+"-"+title)
 	}
 	keywords = appendUniqueQuery(keywords, title)
 	if len(keywords) == 0 {
-		return ""
+		return "", false
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
 	lt, la := strings.ToLower(title), strings.ToLower(artist)
+	netErr := false
 
 	for _, kw := range keywords {
 		params := url.Values{
@@ -368,9 +430,10 @@ func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
 			continue
 		}
 		req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-		resp, err := client.Do(req)
+		resp, err := localLyricsHTTPClient.Do(req)
 		if err != nil {
 			cancel()
+			netErr = true
 			continue
 		}
 		var searchRes struct {
@@ -386,7 +449,11 @@ func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
 		decErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&searchRes)
 		resp.Body.Close()
 		cancel()
-		if decErr != nil || len(searchRes.Candidates) == 0 {
+		if decErr != nil {
+			netErr = true
+			continue
+		}
+		if len(searchRes.Candidates) == 0 {
 			continue
 		}
 
@@ -441,9 +508,10 @@ func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
 				continue
 			}
 			dreq.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-			dresp, err := client.Do(dreq)
+			dresp, err := localLyricsHTTPClient.Do(dreq)
 			if err != nil {
 				dcancel()
+				netErr = true
 				continue
 			}
 			var dl struct {
@@ -452,7 +520,11 @@ func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
 			dErr := json.NewDecoder(io.LimitReader(dresp.Body, 1<<20)).Decode(&dl)
 			dresp.Body.Close()
 			dcancel()
-			if dErr != nil || strings.TrimSpace(dl.Content) == "" {
+			if dErr != nil {
+				netErr = true
+				continue
+			}
+			if strings.TrimSpace(dl.Content) == "" {
 				continue
 			}
 			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dl.Content))
@@ -461,29 +533,34 @@ func fetchKugouPublicLyrics(title, artist string, dur time.Duration) string {
 			}
 			lrc := strings.TrimSpace(strings.TrimPrefix(string(decoded), "\xef\xbb\xbf"))
 			if lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-				return lrc
+				return lrc, false
 			}
 		}
 	}
-	return ""
+	return "", netErr
 }
 
 func fetchLRCLIB(query, title, artist string, dur time.Duration) string {
+	lrc, _ := fetchLRCLIBStatus(query, title, artist, dur)
+	return lrc
+}
+
+func fetchLRCLIBStatus(query, title, artist string, dur time.Duration) (string, bool) {
 	u := "https://lrclib.net/api/search?q=" + url.QueryEscape(query)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := localLyricsHTTPClient.Do(req)
 	if err != nil {
-		return ""
+		return "", true
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ""
+		return "", true
 	}
 	var items []struct {
 		TrackName    string  `json:"trackName"`
@@ -492,7 +569,7 @@ func fetchLRCLIB(query, title, artist string, dur time.Duration) string {
 		SyncedLyrics string  `json:"syncedLyrics"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&items); err != nil {
-		return ""
+		return "", true
 	}
 	lt, la := strings.ToLower(title), strings.ToLower(artist)
 	var picked string
@@ -525,7 +602,7 @@ func fetchLRCLIB(query, title, artist string, dur time.Duration) string {
 			picked = it.SyncedLyrics
 		}
 	}
-	return picked
+	return picked, false
 }
 
 func normalizeMetaWithLLM(baseURL, apiKey, model, rawTitle, rawArtist string) (string, string) {

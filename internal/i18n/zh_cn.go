@@ -473,4 +473,9 @@ var zhCN = map[string]string{
 	"Add to Queue":                                                  "添加到播放队列",
 	"Playing next":                                                  "将在下一首播放",
 	"Added to the queue":                                            "已添加到播放队列",
+	"Download canceled":                                             "已取消下载",
+	"Installation canceled":                                         "已取消安装",
+	"Searching “%s”…":                                               "正在搜索“%s”…",
+	"Playing %s":                                                    "正在播放《%s》",
+	"No songs found for “%s”":                                       "未找到“%s”相关歌曲",
 }

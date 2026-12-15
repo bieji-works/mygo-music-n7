@@ -42,6 +42,19 @@ func initN7Media(p *Player) {
 			p.Prev()
 		case "seek":
 			p.Seek(pos)
+		case "seek_rel":
+			target := p.Position() + pos
+			if target < 0 {
+				target = 0
+			}
+			if dur := p.Duration(); dur > 0 && target > dur {
+				target = dur
+			}
+			p.Seek(target)
+		case "duck":
+			p.SetDuck(true)
+		case "unduck":
+			p.SetDuck(false)
 		}
 		p.post(func() {})
 	})

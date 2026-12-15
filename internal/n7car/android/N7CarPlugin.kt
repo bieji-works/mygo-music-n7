@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageInstaller
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -156,7 +157,10 @@ class N7CarPlugin : MyGoPlugin {
     private fun dispatchAutoVoice(method: String, json: String, acknowledge: Boolean) {
         mainHandler.post {
             when (method.lowercase()) {
-                "pause", "stop" -> command("pause")
+                "pause", "stop" -> {
+                    pausedByTransientFocus = false
+                    command("pause")
+                }
                 "next", "playnext" -> command("next")
                 "previous", "prev", "pre", "playprev", "playprevious" -> command("previous")
                 else -> PluginHost.emit("n7car", "voice", mapOf("method" to method, "json" to json))
@@ -182,13 +186,52 @@ class N7CarPlugin : MyGoPlugin {
     private val audioManager by lazy { PluginHost.context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private var hasFocus = false
     private var focusRequested = false
+    private var pausedByTransientFocus = false
+    private var ducked = false
+    private var lastPlaying = false
+    private var lastKeyCode = 0
+    private var lastKeyAt = 0L
+    private var lastMetaKey = ""
+    private var lastArt = ""
+    private var lastArtBitmap: Bitmap? = null
     private val focusRequest by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener({ change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                    releaseFocus()
-                    command("pause")
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        ducked = true
+                        command("duck")
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        pausedByTransientFocus = lastPlaying
+                        if (ducked) {
+                            ducked = false
+                            command("unduck")
+                        }
+                        command("pause")
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        hasFocus = true
+                        if (ducked) {
+                            ducked = false
+                            command("unduck")
+                        }
+                        if (pausedByTransientFocus) {
+                            pausedByTransientFocus = false
+                            command("play")
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        pausedByTransientFocus = false
+                        if (ducked) {
+                            ducked = false
+                            command("unduck")
+                        }
+                        releaseFocus()
+                        command("pause")
+                    }
                 }
             }, Handler(Looper.getMainLooper()))
             .build()
@@ -213,12 +256,14 @@ class N7CarPlugin : MyGoPlugin {
             s.setMediaButtonReceiver(PendingIntent.getBroadcast(PluginHost.context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
         s.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = command("play")
-            override fun onPause() = command("pause")
+            override fun onPlay() { pausedByTransientFocus = false; command("play") }
+            override fun onPause() { pausedByTransientFocus = false; command("pause") }
             override fun onSkipToNext() = command("next")
             override fun onSkipToPrevious() = command("previous")
+            override fun onFastForward() = command("seek_rel", 10000L)
+            override fun onRewind() = command("seek_rel", -10000L)
             override fun onSeekTo(pos: Long) = command("seek", pos)
-            override fun onStop() = command("pause")
+            override fun onStop() { pausedByTransientFocus = false; command("pause") }
         })
         s.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
         media = s
@@ -226,28 +271,70 @@ class N7CarPlugin : MyGoPlugin {
     }
     fun mediaButton(event: KeyEvent) {
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return
-        when (event.keyCode) {
+        val code = event.keyCode
+        val now = android.os.SystemClock.uptimeMillis()
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK -> {
+                if (code == lastKeyCode && now - lastKeyAt < 180L) return
+                lastKeyCode = code
+                lastKeyAt = now
+            }
+        }
+        when (code) {
             KeyEvent.KEYCODE_MEDIA_NEXT -> command("next")
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> command("previous")
-            KeyEvent.KEYCODE_MEDIA_PLAY -> command("play")
-            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> command("pause")
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> command("toggle")
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { pausedByTransientFocus = false; command("play") }
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> { pausedByTransientFocus = false; command("pause") }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { pausedByTransientFocus = false; command("toggle") }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> command("seek_rel", 10000L)
+            KeyEvent.KEYCODE_MEDIA_REWIND -> command("seek_rel", -10000L)
         }
     }
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
             "media" -> {
                 val s = session()
-                if (!args.optBoolean("showing")) { releaseFocus(); s.isActive = false; reply.success(null); return }
-                val m = MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, args.optString("title"))
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, args.optString("artist"))
-                    .putString(MediaMetadata.METADATA_KEY_ALBUM, args.optString("album"))
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, args.optLong("duration"))
+                if (!args.optBoolean("showing")) {
+                    pausedByTransientFocus = false
+                    ducked = false
+                    lastPlaying = false
+                    lastMetaKey = ""
+                    lastArt = ""
+                    lastArtBitmap = null
+                    releaseFocus()
+                    s.isActive = false
+                    reply.success(null)
+                    return
+                }
+                val title = args.optString("title")
+                val artist = args.optString("artist")
+                val album = args.optString("album")
+                val duration = args.optLong("duration")
                 val art = args.optString("artwork")
-                if (art.isNotEmpty()) runCatching { val b = Base64.decode(art, Base64.DEFAULT); BitmapFactory.decodeByteArray(b, 0, b.size) }.getOrNull()?.let { m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
-                s.setMetadata(m.build())
+                val metaKey = "$title\u0000$artist\u0000$album\u0000$duration\u0000${art.length}\u0000${art.hashCode()}"
+                if (art != lastArt) {
+                    lastArt = art
+                    lastArtBitmap = if (art.isNotEmpty()) {
+                        runCatching { val b = Base64.decode(art, Base64.DEFAULT); BitmapFactory.decodeByteArray(b, 0, b.size) }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+                if (metaKey != lastMetaKey) {
+                    lastMetaKey = metaKey
+                    val m = MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                        .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                        .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+                    lastArtBitmap?.let { m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+                    s.setMetadata(m.build())
+                }
                 val playing = args.optBoolean("playing")
+                lastPlaying = playing
                 // Keep already-granted focus when the user pauses: some car
                 // systems route steering-wheel keys only to its focus owner.
                 // A focus loss or an empty session still releases it above.
@@ -256,7 +343,7 @@ class N7CarPlugin : MyGoPlugin {
                     focusRequested = hasFocus
                     if (!hasFocus) command("pause")
                 }
-                val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
+                val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND
                 s.setPlaybackState(PlaybackState.Builder().setActions(actions).setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, args.optLong("position"), if (playing) 1f else 0f).build())
                 s.isActive = true
                 reply.success(null)

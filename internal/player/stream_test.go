@@ -1,6 +1,8 @@
 package player
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -583,5 +586,116 @@ func TestFFTMatchesDFT(t *testing.T) {
 		if diff := math.Hypot(real(got[k]-want), imag(got[k]-want)); diff > 1e-8 {
 			t.Errorf("bin %d: got %v, want %v (diff %g)", k, got[k], want, diff)
 		}
+	}
+}
+
+func TestDownloadResumesWithRangeOnDrop(t *testing.T) {
+	defer func(d []time.Duration, rt time.Duration) {
+		streamRetryDelays, streamReadTimeout = d, rt
+	}(streamRetryDelays, streamReadTimeout)
+	streamRetryDelays = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	streamReadTimeout = 2 * time.Second
+
+	payload := bytes.Repeat([]byte("MyGoAudioFrame!"), 512)
+	cut := 2048
+	var requests int
+	var gotRanges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		rng := r.Header.Get("Range")
+		gotRanges = append(gotRanges, rng)
+		if rng == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:cut])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			// Close connection abruptly before Content-Length completes.
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		if !strings.HasPrefix(rng, "bytes=") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		start, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rng, "bytes="), "-"))
+		if err != nil || start != cut {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)-start))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start:])
+	}))
+	defer srv.Close()
+
+	dl := startDownload(srv.URL, int64(len(payload)), nil, nil, nil)
+	defer dl.Close()
+
+	dl.mu.Lock()
+	for !dl.done {
+		dl.cond.Wait()
+	}
+	err := dl.err
+	got := append([]byte(nil), dl.data...)
+	dl.mu.Unlock()
+
+	if err != nil {
+		t.Fatalf("download failed after drop: %v (requests=%d ranges=%v)", err, requests, gotRanges)
+	}
+	if requests != 2 || len(gotRanges) != 2 || gotRanges[1] != fmt.Sprintf("bytes=%d-", cut) {
+		t.Fatalf("unexpected requests=%d ranges=%v", requests, gotRanges)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
+	}
+}
+
+func TestDownloadAbortsStalledStream(t *testing.T) {
+	defer func(d []time.Duration, rt time.Duration) {
+		streamRetryDelays, streamReadTimeout = d, rt
+	}(streamRetryDelays, streamReadTimeout)
+	streamRetryDelays = nil
+	streamReadTimeout = 80 * time.Millisecond
+
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1024")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("1234"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	dl := startDownload(srv.URL, 1024, nil, nil, nil)
+	defer dl.Close()
+
+	dl.mu.Lock()
+	for !dl.done {
+		dl.cond.Wait()
+	}
+	err := dl.err
+	dl.mu.Unlock()
+
+	if err == nil {
+		t.Fatal("expected stall error, got nil")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("stalled download took too long: %v", time.Since(start))
 	}
 }

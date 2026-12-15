@@ -1,6 +1,7 @@
 package player
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -370,5 +371,114 @@ func TestUpdateTrackImage(t *testing.T) {
 	}
 	if p.Queue()[2].Album.ImageURL != "file:///cover.jpg" || p.Queue()[1].Album.ImageURL != "" {
 		t.Fatalf("queue ImageURLs = %q, %q", p.Queue()[1].Album.ImageURL, p.Queue()[2].Album.ImageURL)
+	}
+}
+
+type failingNetSource struct {
+	nothing
+	attempts *int
+}
+
+func (s failingNetSource) Info() music.Info                  { return music.Info{ID: "net", Playback: music.PlaybackStream} }
+func (s failingNetSource) Stream(string, string) (*music.Stream, error) {
+	*s.attempts++
+	return nil, errors.New("network timeout")
+}
+
+// Transient network failures stop after a short retry budget instead of draining
+// a long playlist to zero.
+func TestLoadFailedStopsSkippingOnRepeatedNetworkErrors(t *testing.T) {
+	ch := make(chan func(), 64)
+	p := New(func(fn func()) { ch <- fn })
+	p.SetVolume(0)
+	defer p.stop()
+
+	var attempts int
+	src := failingNetSource{attempts: &attempts}
+	p.Source = func(string) music.Source { return src }
+
+	q := make([]music.Track, 10)
+	for i := range q {
+		q[i] = music.Track{ID: string(rune('a' + i)), Source: "net"}
+	}
+	p.PlayQueue(q, 0)
+	deadline := time.After(2 * time.Second)
+	for p.Loading() {
+		select {
+		case fn := <-ch:
+			fn()
+		case <-deadline:
+			t.Fatal("still loading")
+		}
+	}
+	if attempts != 5 {
+		t.Fatalf("attempted %d tracks, want 5 (1 initial + 4 retries)", attempts)
+	}
+	if p.Playing() {
+		t.Fatal("expected player to pause after repeated network failures")
+	}
+	if p.Err() == "" {
+		t.Fatal("expected network error message to remain visible")
+	}
+}
+
+func TestPlayerDuckAndUnduck(t *testing.T) {
+	ch, p := posted()
+	defer func() {
+		p.stop()
+		close(ch)
+	}()
+	p.SetVolume(0.8)
+
+	p.SetDuck(true)
+	if !p.Ducked() {
+		t.Fatal("expected Ducked() = true")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		p.fade.mu.Lock()
+		lvl := p.fade.duckLevel(time.Now())
+		p.fade.mu.Unlock()
+		if math.Abs(lvl-duckGain) < 0.01 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.fade.mu.Lock()
+	gotDucked := p.fade.duckLevel(time.Now())
+	p.fade.mu.Unlock()
+	if math.Abs(gotDucked-duckGain) >= 0.02 {
+		t.Fatalf("duckLevel = %v, want %v", gotDucked, duckGain)
+	}
+
+	// Track swap / volume change while ducked must stay ducked.
+	p.SetVolume(0.5)
+	p.fade.attach(p.out, 1)
+	p.fade.mu.Lock()
+	stillDucked := p.fade.duckLevel(time.Now())
+	p.fade.mu.Unlock()
+	if math.Abs(stillDucked-duckGain) >= 0.02 {
+		t.Fatalf("after attach duckLevel = %v, want %v", stillDucked, duckGain)
+	}
+
+	p.SetDuck(false)
+	if p.Ducked() {
+		t.Fatal("expected Ducked() = false")
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		p.fade.mu.Lock()
+		lvl := p.fade.duckLevel(time.Now())
+		p.fade.mu.Unlock()
+		if math.Abs(lvl-1.0) < 0.01 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.fade.mu.Lock()
+	gotRestored := p.fade.duckLevel(time.Now())
+	p.fade.mu.Unlock()
+	if math.Abs(gotRestored-1.0) >= 0.02 {
+		t.Fatalf("restored duckLevel = %v, want 1.0", gotRestored)
 	}
 }

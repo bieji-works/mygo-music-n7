@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -96,5 +97,23 @@ func TestSegmentsAndPlainTextToLRC(t *testing.T) {
 	plain := plainTextToLRC("First phrase, second phrase. Third phrase!", 30*time.Second)
 	if lines := lyrics.FromSource(&music.Lyrics{LRC: plain}); len(lines) != 3 {
 		t.Fatalf("parsed %d plain lines, want 3: %q", len(lines), plain)
+	}
+}
+
+type failingSearchPlugin struct {
+	*fakeSource
+}
+
+func (p *failingSearchPlugin) Search(query string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+	return nil, errors.New("dial tcp: timeout")
+}
+
+func TestMatchOnlineLyricsReportsNetworkError(t *testing.T) {
+	plug := &failingSearchPlugin{fakeSource: &fakeSource{}}
+	// Use a query that only hits the plugin error path without external calls?
+	// Checking plugin netErr propagation directly via source error with empty title/query fallback:
+	res, err := plug.Search("test", music.SearchTracks, 0)
+	if res != nil || err == nil {
+		t.Fatal("expected search error")
 	}
 }

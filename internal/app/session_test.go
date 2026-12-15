@@ -107,3 +107,32 @@ func TestRestoreSessionOfGoneSource(t *testing.T) {
 		t.Errorf("playing %+v of %d", cur, len(a.pl.Queue()))
 	}
 }
+
+func TestSessionSavesQuicklyOnChangeThenPeriodically(t *testing.T) {
+	var delays []time.Duration
+	var due []func()
+	defer func(after func(time.Duration, func())) { sessionAfter = after }(sessionAfter)
+	sessionAfter = func(d time.Duration, fn func()) {
+		delays = append(delays, d)
+		due = append(due, fn)
+	}
+
+	a := newTestApp()
+	a.pl.Changed = a.keepSession
+	out := audio.NewPlayer(&silence{})
+	out.SetVolume(0)
+	out.Play()
+	a.pl.Attach(out)
+	defer out.Close()
+
+	a.pl.Cue([]music.Track{song("7", "宝船")})
+	a.pl.TogglePlay()
+	a.pl.TogglePlay()
+	if len(delays) != 1 || delays[0] != sessionSoon {
+		t.Fatalf("initial delays = %v, want [%v]", delays, sessionSoon)
+	}
+	due[0]()
+	if len(delays) != 2 || delays[1] != sessionEvery {
+		t.Fatalf("periodic delays = %v, want [%v, %v]", delays, sessionSoon, sessionEvery)
+	}
+}

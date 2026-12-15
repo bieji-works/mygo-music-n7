@@ -68,6 +68,7 @@ type Player struct {
 	info    *music.Stream // what the current track streams
 	fade    fader
 	gain    float64 // the current track's normalizing gain
+	ducked  bool    // whether transient audio focus is ducking output volume
 	loading bool
 	playing bool // what the listener wants: false while paused
 	err     string
@@ -657,6 +658,22 @@ func (p *Player) SetVolume(v float64) {
 	}
 }
 
+// Ducked reports whether navigation or voice ducking currently lowers volume.
+func (p *Player) Ducked() bool { return p.ducked }
+
+// SetDuck smoothly ducks output volume while keeping user volume settings intact.
+func (p *Player) SetDuck(on bool) {
+	if p.ducked == on {
+		return
+	}
+	p.ducked = on
+	if on {
+		p.fade.setDuck(duckGain, duckDown)
+		return
+	}
+	p.fade.setDuck(1.0, duckUp)
+}
+
 // applyGain sets the volume of what plays: the listener's, which the ear
 // hears in powers, and the track's gain, if normalizing.
 func (p *Player) applyGain() {
@@ -922,9 +939,14 @@ func (p *Player) loadFailed(source string, err error, at, skipped, dir int) {
 		return
 	}
 	if dir != stay && skipped+1 < len(p.order) {
-		next := (at + dir + len(p.order)) % len(p.order)
-		p.loadSkipping(next, skipped+1, dir, p.playing, 0)
-		return
+		// Skip missing/region-locked tracks freely across the queue, but cap
+		// consecutive transient/network failures so losing signal stops cleanly
+		// instead of draining the whole playlist.
+		if errors.Is(err, music.ErrUnavailable) || skipped < 4 {
+			next := (at + dir + len(p.order)) % len(p.order)
+			p.loadSkipping(next, skipped+1, dir, p.playing, 0)
+			return
+		}
 	}
 	p.playing = false
 	p.sync()

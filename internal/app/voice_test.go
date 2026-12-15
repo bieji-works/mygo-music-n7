@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"mygo-music/internal/music"
 )
@@ -61,5 +62,108 @@ func TestVoicePlayRandomFallback(t *testing.T) {
 	until(t, ch, func() bool { return a.pl.Current() != nil })
 	if cur := a.pl.Current(); cur == nil || cur.ID != "r1" {
 		t.Fatalf("current track = %#v, want r1", cur)
+	}
+}
+
+func TestVoiceSearchSkipsUnavailableFirstTrack(t *testing.T) {
+	a := newTestApp()
+	ch := posts(a)
+	src := fake(a)
+	src.search = func(q string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+		return &music.SearchResult{Tracks: []music.Track{
+			{ID: "vip-only", Source: "fake", Name: "Locked", Unavailable: true},
+			{ID: "playable", Source: "fake", Name: "Sunny Day", Unavailable: false},
+		}}, nil
+	}
+	a.handleVoice("searchMusic", `{"song":"Sunny Day"}`)
+	until(t, ch, func() bool { return a.pl.Current() != nil })
+	if cur := a.pl.Current(); cur == nil || cur.ID != "playable" {
+		t.Fatalf("current track = %#v, want playable track", cur)
+	}
+	if a.toast == "" || a.toast == Tf("Searching “%s”…", "Sunny Day") {
+		t.Fatalf("expected Playing toast, got %q", a.toast)
+	}
+}
+
+func TestVoiceSearchParallelFallbackAndFeedback(t *testing.T) {
+	defer func(g time.Duration) { voiceFallbackGrace = g }(voiceFallbackGrace)
+	voiceFallbackGrace = 20 * time.Millisecond
+
+	a := newTestApp()
+	ch := posts(a)
+
+	slowEmpty := &fakeSource{info: music.Info{ID: "slow", Name: "Slow", Playback: music.PlaybackStream}}
+	slowEmpty.caps = map[string]bool{"search": true}
+	releaseSlow := make(chan struct{})
+	defer close(releaseSlow)
+	slowEmpty.search = func(q string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+		<-releaseSlow
+		return &music.SearchResult{}, nil
+	}
+
+	fastGood := &fakeSource{info: music.Info{ID: "fast", Name: "Fast", Playback: music.PlaybackStream}}
+	fastGood.caps = map[string]bool{"search": true}
+	fastGood.search = func(q string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+		return &music.SearchResult{Tracks: []music.Track{{ID: "fast-1", Source: "fast", Name: "Fast Hit"}}}, nil
+	}
+
+	libSlow := newLibrary(slowEmpty)
+	libFast := newLibrary(fastGood)
+	a.allLibs = []*library{libSlow, libFast}
+	a.libs = []*library{libSlow, libFast}
+	a.library = libSlow
+
+	a.handleVoice("searchMusic", `{"song":"Fast Hit"}`)
+	until(t, ch, func() bool { return a.pl.Current() != nil })
+	if cur := a.pl.Current(); cur == nil || cur.ID != "fast-1" {
+		t.Fatalf("expected fast fallback track, got %#v", cur)
+	}
+
+	// Not found toast check when all sources return empty.
+	a2 := newTestApp()
+	ch2 := posts(a2)
+	fake(a2).search = func(q string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+		return &music.SearchResult{}, nil
+	}
+	a2.handleVoice("searchMusic", `{"song":"NothingHere"}`)
+	until(t, ch2, func() bool { return a2.toast == Tf("No songs found for “%s”", "NothingHere") })
+}
+
+func TestVoiceSearchGenerationGuard(t *testing.T) {
+	a := newTestApp()
+	ch := posts(a)
+	src := fake(a)
+	releaseFirst := make(chan struct{})
+	firstEntered := make(chan struct{})
+	call := 0
+	src.search = func(q string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+		call++
+		if call == 1 {
+			close(firstEntered)
+			<-releaseFirst
+			return &music.SearchResult{Tracks: []music.Track{{ID: "stale", Source: "fake", Name: "Stale Song"}}}, nil
+		}
+		return &music.SearchResult{Tracks: []music.Track{{ID: "fresh", Source: "fake", Name: "Fresh Song"}}}, nil
+	}
+
+	a.handleVoice("searchMusic", `{"song":"First"}`)
+	<-firstEntered
+	a.handleVoice("searchMusic", `{"song":"Second"}`)
+	until(t, ch, func() bool { return a.pl.Current() != nil && a.pl.Current().ID == "fresh" })
+
+	close(releaseFirst)
+	// Drain any posted stale callback and confirm it didn't overwrite "fresh".
+	time.Sleep(30 * time.Millisecond)
+drain:
+	for {
+		select {
+		case fn := <-ch:
+			fn()
+		default:
+			break drain
+		}
+	}
+	if cur := a.pl.Current(); cur == nil || cur.ID != "fresh" {
+		t.Fatalf("stale voice search overwrote fresh track: %#v", cur)
 	}
 }

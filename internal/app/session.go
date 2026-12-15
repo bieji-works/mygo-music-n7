@@ -42,22 +42,30 @@ func (a *app) saveSession() {
 	}
 }
 
+// sessionSoon is how soon after a queue or playback state change the session
+// writes to disk so rapid car ignition-off never loses the latest state.
+const sessionSoon = 2 * time.Second
+
 // sessionEvery is how long after playback changed, and how often as it
 // plays, the session is kept.
 const sessionEvery = 30 * time.Second
 
-// keepSession saves the session a while after playback changed, and every
+// keepSession saves the session shortly after playback changes, and every
 // while again as it plays. Paused, nothing is due, and the app sleeps.
 func (a *app) keepSession() {
 	if a.sessionDue {
 		return
 	}
+	a.scheduleSession(sessionSoon)
+}
+
+func (a *app) scheduleSession(delay time.Duration) {
 	a.sessionDue = true
-	sessionAfter(sessionEvery, func() {
+	sessionAfter(delay, func() {
 		a.sessionDue = false
 		a.saveSession()
 		if a.pl.Playing() {
-			a.keepSession()
+			a.scheduleSession(sessionEvery)
 		}
 	})
 }

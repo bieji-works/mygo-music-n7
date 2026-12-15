@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -184,5 +185,30 @@ func TestNetEaseHomePostersAndRecordBrowse(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Song of record:week"); !ok {
 		t.Fatalf("expected record:week track row, got %q", tt.Texts())
+	}
+}
+
+type errCoverPlugin struct {
+	*fakeSource
+}
+
+func (p *errCoverPlugin) Can(what string) bool { return what == "search" }
+func (p *errCoverPlugin) Search(query string, kind music.SearchKind, offset int) (*music.SearchResult, error) {
+	return nil, errors.New("network unreachable")
+}
+
+func TestLocalCoverResultReportsNetworkError(t *testing.T) {
+	plug := &errCoverPlugin{fakeSource: &fakeSource{}}
+	tr := music.Track{ID: "t1", Name: "Song", Artists: []music.Artist{{Name: "Artist"}}}
+	// Verify error propagation when online plugin errors and cooldown constants align.
+	u, netErr := matchOnlineCoverResult(tr, []music.Source{plug})
+	if u != "" && !netErr {
+		// If iTunes responded live with a cover, netErr clears on match; otherwise netErr stays true.
+		t.Logf("matched live URL %q", u)
+	} else if !netErr {
+		t.Fatal("expected netErr = true when plugin Search errored and no cover matched")
+	}
+	if localMatchErrorCooldown >= localMatchNoResultCooldown {
+		t.Fatalf("error cooldown %v should be much shorter than no-result cooldown %v", localMatchErrorCooldown, localMatchNoResultCooldown)
 	}
 }

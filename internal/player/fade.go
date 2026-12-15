@@ -8,10 +8,14 @@ import (
 	"github.com/egoist/mygo/audio"
 )
 
-// How long pausing and resuming fade the music out and in.
+// How long pausing and resuming fade the music out and in, and how navigation
+// prompts duck and restore playback volume.
 const (
-	fadeOut = 180 * time.Millisecond
-	fadeIn  = 260 * time.Millisecond
+	fadeOut  = 180 * time.Millisecond
+	fadeIn   = 260 * time.Millisecond
+	duckGain = 0.25
+	duckDown = 180 * time.Millisecond
+	duckUp   = 320 * time.Millisecond
 )
 
 // fader sets the volume of the player playing: the listener's volume and
@@ -28,6 +32,13 @@ type fader struct {
 	start time.Time
 	dur   time.Duration
 	gen   int // counts fades, to stop the goroutine of one overtaken
+
+	duckInit  bool
+	duckFrom  float64
+	duckTo    float64
+	duckStart time.Time
+	duckDur   time.Duration
+	duckGen   int
 }
 
 // level returns the level at now, easing in and out.
@@ -39,9 +50,20 @@ func (f *fader) level(now time.Time) float64 {
 	return f.from + (f.to-f.from)*(0.5-0.5*math.Cos(math.Pi*t))
 }
 
+func (f *fader) duckLevel(now time.Time) float64 {
+	if !f.duckInit {
+		return 1.0
+	}
+	t := 1.0
+	if f.duckDur > 0 {
+		t = min(1, now.Sub(f.duckStart).Seconds()/f.duckDur.Seconds())
+	}
+	return f.duckFrom + (f.duckTo-f.duckFrom)*(0.5-0.5*math.Cos(math.Pi*t))
+}
+
 func (f *fader) apply(now time.Time) {
 	if f.out != nil {
-		f.out.SetVolume(f.gain * f.level(now))
+		f.out.SetVolume(f.gain * f.level(now) * f.duckLevel(now))
 	}
 }
 
@@ -100,6 +122,47 @@ func (f *fader) fade(to float64, d time.Duration, done func()) {
 				if done != nil {
 					done()
 				}
+				return
+			}
+			<-tick.C
+		}
+	}()
+}
+
+// setDuck smoothly scales volume by an orthogonal factor (e.g. navigation ducking)
+// without interrupting active play/pause fades.
+func (f *fader) setDuck(to float64, d time.Duration) {
+	f.mu.Lock()
+	now := time.Now()
+	if !f.duckInit {
+		f.duckInit, f.duckFrom, f.duckTo = true, 1.0, 1.0
+	}
+	from := f.duckLevel(now)
+	f.duckGen++
+	gen := f.duckGen
+	if span := math.Abs(to - from); span < 1 {
+		d = time.Duration(float64(d) * span)
+	}
+	f.duckFrom, f.duckTo, f.duckStart, f.duckDur = from, to, now, d
+	f.apply(now)
+	f.mu.Unlock()
+	if d <= 0 {
+		return
+	}
+	go func() {
+		tick := time.NewTicker(8 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			f.mu.Lock()
+			if f.duckGen != gen {
+				f.mu.Unlock()
+				return
+			}
+			now := time.Now()
+			f.apply(now)
+			finished := now.Sub(f.duckStart) >= f.duckDur
+			f.mu.Unlock()
+			if finished {
 				return
 			}
 			<-tick.C

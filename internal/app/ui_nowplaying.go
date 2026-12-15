@@ -275,13 +275,14 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	// The pointer is over the view whenever it is in the window.
 	pointerIn := root.Hovered()
 	if runtime.GOOS == "android" {
+		const carControlsHideAfter = 8 * time.Second
 		now := c.Now()
 		if a.carControlsUntil.IsZero() {
-			a.carControlsUntil = now.Add(4 * time.Second)
+			a.carControlsUntil = now.Add(carControlsHideAfter)
 		}
 		for _, touch := range root.Touches() {
 			if touch.Phase == ui.TouchBegan || touch.Phase == ui.TouchMoved || touch.Phase == ui.TouchEnded {
-				a.carControlsUntil = now.Add(4 * time.Second)
+				a.carControlsUntil = now.Add(carControlsHideAfter)
 			}
 		}
 		pointerIn = !a.pl.Playing() || now.Before(a.carControlsUntil)
@@ -336,7 +337,12 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 		// The top strip drags the window; the chevron closes the view,
 		// showing only while the pointer is in the window, as the pane tabs do.
 		a.npRise(ui.Row(c).Height(topBar(c)).Justify(ui.Center).AlignItems(ui.Center).DragWindow(), 0).Children(func() {
-			reveal(ui.Box(c.Key("close-reveal")), pointerIn).Children(func() {
+			closeFade := float32(1)
+			if runtime.GOOS == "android" {
+				// Keep the close chevron subtly visible on touchscreens so exiting takes one tap.
+				closeFade = 0.58
+			}
+			revealResting(ui.Box(c.Key("close-reveal")), pointerIn, closeFade).Children(func() {
 				b := iconButton(c.Key("close"), iconDown, 20, white.Alpha(0.85), T("Close")).Size(40, 40).Border(0.5, white.Alpha(0.16))
 				cbg := white.Alpha(0.10)
 				if b.Hovered() {
@@ -503,7 +509,11 @@ func npTabsRow(c *ui.Context, w float32) ui.Element {
 // reveal fades e in while the pointer is in the window, and out when it
 // leaves.
 func reveal(e ui.Element, shown bool) ui.Element {
-	pose := ui.Pose{Fade: 1}
+	return revealResting(e, shown, 1)
+}
+
+func revealResting(e ui.Element, shown bool, restingFade float32) ui.Element {
+	pose := ui.Pose{Fade: restingFade}
 	if shown {
 		pose = ui.Pose{}
 	}

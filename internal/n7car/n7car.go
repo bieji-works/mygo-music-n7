@@ -46,3 +46,16 @@ func OnVoice(fn func(method, params string)) {
 		}
 	})
 }
+
+// OnInstall registers fn to receive Android PackageInstaller completion errors or aborts.
+func OnInstall(fn func(status int, message string)) {
+	mygo.Native("n7car").On("install", func(data []byte) {
+		var e struct {
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &e) == nil {
+			mygo.RunOnMain(func() { fn(e.Status, e.Message) })
+		}
+	})
+}

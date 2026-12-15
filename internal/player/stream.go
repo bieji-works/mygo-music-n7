@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/cmplx"
+	"net"
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/audio"
@@ -87,6 +90,21 @@ func opened(f *os.File, size int64) *download {
 	return d
 }
 
+var (
+	streamReadTimeout = 15 * time.Second
+	streamRetryDelays = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second}
+	streamHTTPClient  = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+		},
+	}
+)
+
+var errStreamInterrupted = errors.New("stream interrupted before completion")
+
 func (d *download) run(ctx context.Context, url string, headers map[string]string) {
 	defer d.release()
 	finish := func(err error) {
@@ -95,42 +113,99 @@ func (d *download) run(ctx context.Context, url string, headers map[string]strin
 		d.cond.Broadcast()
 		d.mu.Unlock()
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		finish(err)
-		return
-	}
-	req.Header.Set("User-Agent", music.Agent)
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	res, err := music.HeadersStay(http.DefaultClient, req.URL.Hostname(), headers).Do(req)
-	if err != nil {
-		finish(err)
-		return
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		finish(errors.New(res.Status))
-		return
-	}
-	buf := make([]byte, 64<<10)
-	for {
-		n, err := res.Body.Read(buf)
-		if n > 0 {
-			d.write(buf[:n])
+
+	var lastErr error
+	for attempt := 0; attempt <= len(streamRetryDelays); attempt++ {
+		if attempt > 0 {
+			delay := streamRetryDelays[attempt-1]
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				finish(ctx.Err())
+				return
+			case <-timer.C:
+			}
 		}
-		if err == io.EOF {
-			// Whole if as long as promised: the cache's.
+
+		completed, retryable, err := d.fetchAttempt(ctx, url, headers)
+		if err == nil && completed {
 			if d.part != "" && (d.size <= 0 || d.n == d.size) {
 				d.hand()
 			}
 			finish(nil)
 			return
 		}
-		if err != nil {
-			finish(err)
-			return
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errStreamInterrupted
+	}
+	finish(lastErr)
+}
+
+func (d *download) fetchAttempt(ctx context.Context, url string, headers map[string]string) (completed, retryable bool, err error) {
+	d.mu.Lock()
+	offset := d.n
+	d.mu.Unlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false, false, err
+	}
+	req.Header.Set("User-Agent", music.Agent)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+
+	res, err := music.HeadersStay(streamHTTPClient, req.URL.Hostname(), headers).Do(req)
+	if err != nil {
+		return false, ctx.Err() == nil, err
+	}
+	defer res.Body.Close()
+
+	if offset > 0 {
+		if res.StatusCode != http.StatusPartialContent {
+			return false, false, errors.New(res.Status)
+		}
+	} else if res.StatusCode != http.StatusOK {
+		return false, res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests, errors.New(res.Status)
+	}
+
+	expectedEnd := int64(-1)
+	if res.ContentLength > 0 {
+		expectedEnd = offset + res.ContentLength
+	}
+
+	buf := make([]byte, 64<<10)
+	for {
+		var timedOut atomic.Bool
+		watchdog := time.AfterFunc(streamReadTimeout, func() {
+			timedOut.Store(true)
+			res.Body.Close()
+		})
+		n, rerr := res.Body.Read(buf)
+		watchdog.Stop()
+		if n > 0 {
+			d.write(buf[:n])
+		}
+		if rerr == io.EOF {
+			if expectedEnd > 0 && d.n < expectedEnd {
+				return false, true, errStreamInterrupted
+			}
+			return true, false, nil
+		}
+		if rerr != nil {
+			if timedOut.Load() && ctx.Err() == nil {
+				return false, true, context.DeadlineExceeded
+			}
+			return false, ctx.Err() == nil, rerr
 		}
 	}
 }

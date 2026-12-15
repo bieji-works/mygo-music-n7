@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,6 +13,8 @@ import (
 	"mygo-music/internal/local"
 	"mygo-music/internal/music"
 )
+
+var localCoverHTTPClient = &http.Client{Timeout: 8 * time.Second}
 
 var reGenericTitle = regexp.MustCompile(`(?i)^(?:track|pista|audio|song|disc|cd)\s*\d+$|^\d{1,3}$`)
 
@@ -41,8 +42,10 @@ func (a *app) maybeAutoMatchLocalCoverTrack(tr music.Track) {
 		return
 	}
 	key := coverDedupeKey(tr)
-	if a.localCoversTried != nil && a.localCoversTried[key] {
-		return
+	if a.localCoversTried != nil {
+		if until, ok := a.localCoversTried[key]; ok && localMatchNow().Before(until) {
+			return
+		}
 	}
 	if a.localCoversBusy != nil && a.localCoversBusy[key] {
 		return
@@ -80,9 +83,10 @@ func (a *app) matchLocalCover(tr music.Track, manual bool) {
 			return
 		}
 		if a.localCoversTried == nil {
-			a.localCoversTried = map[string]bool{}
+			a.localCoversTried = map[string]time.Time{}
 		}
-		a.localCoversTried[key] = true
+		a.localCoversTried[key] = localMatchNow().Add(localMatchErrorCooldown)
+		trimCache(a.localCoversTried, localMatchTriedLimit, key)
 	}
 
 	a.localCoversBusy[key] = true
@@ -101,7 +105,7 @@ func (a *app) matchLocalCover(tr music.Track, manual bool) {
 		if acquired {
 			defer func() { <-a.localCoverSem }()
 		}
-		data, err := fetchMatchedCoverBytes(tr, plugins)
+		data, hadNetErr, err := fetchMatchedCoverBytesStatus(tr, plugins)
 		var imageURL string
 		var updatedIDs []string
 		if err == nil && len(data) > 0 {
@@ -110,16 +114,33 @@ func (a *app) matchLocalCover(tr music.Track, manual bool) {
 		a.post(func() {
 			delete(a.localCoversBusy, key)
 			if err != nil {
+				if a.localCoversTried == nil {
+					a.localCoversTried = map[string]time.Time{}
+				}
+				a.localCoversTried[key] = localMatchNow().Add(localMatchErrorCooldown)
+				trimCache(a.localCoversTried, localMatchTriedLimit, key)
 				if manual {
 					a.toast = Tf("Cover matching failed: %s", err.Error())
 				}
 				return
 			}
 			if imageURL == "" {
+				if a.localCoversTried == nil {
+					a.localCoversTried = map[string]time.Time{}
+				}
+				cd := localMatchNoResultCooldown
+				if hadNetErr {
+					cd = localMatchErrorCooldown
+				}
+				a.localCoversTried[key] = localMatchNow().Add(cd)
+				trimCache(a.localCoversTried, localMatchTriedLimit, key)
 				if manual {
 					a.toast = T("No cover found for this local song")
 				}
 				return
+			}
+			if a.localCoversTried != nil {
+				delete(a.localCoversTried, key)
 			}
 			if a.pl != nil {
 				a.pl.UpdateTrackImage(local.ID, updatedIDs, imageURL)
@@ -132,17 +153,24 @@ func (a *app) matchLocalCover(tr music.Track, manual bool) {
 	}()
 }
 
-func fetchMatchedCoverBytes(tr music.Track, plugins []music.Source) ([]byte, error) {
-	imgURL := matchOnlineCoverURL(tr, plugins)
+func fetchMatchedCoverBytesStatus(tr music.Track, plugins []music.Source) ([]byte, bool, error) {
+	imgURL, hadNetErr := matchOnlineCoverResult(tr, plugins)
 	if imgURL == "" {
-		return nil, nil
+		return nil, hadNetErr, nil
 	}
-	return music.Fetch(music.SizedImage(imgURL, 600))
+	b, err := music.Fetch(music.SizedImage(imgURL, 600))
+	return b, hadNetErr, err
 }
 
 func matchOnlineCoverURL(tr music.Track, plugins []music.Source) string {
+	u, _ := matchOnlineCoverResult(tr, plugins)
+	return u
+}
+
+func matchOnlineCoverResult(tr music.Track, plugins []music.Source) (string, bool) {
 	title, artist := cleanLocalQuery(tr.Name, tr.ArtistNames())
 	album := strings.TrimSpace(tr.Album.Name)
+	hadNetErr := false
 
 	// Priority 1: enabled online music plugins.
 	if album != "" {
@@ -156,9 +184,14 @@ func matchOnlineCoverURL(tr music.Track, plugins []music.Source) string {
 				if !src.Can("album") && !src.Can("search") {
 					continue
 				}
-				if res, err := src.Search(q, music.SearchAlbums, 0); err == nil && res != nil && len(res.Albums) > 0 {
+				res, err := src.Search(q, music.SearchAlbums, 0)
+				if err != nil {
+					hadNetErr = true
+					continue
+				}
+				if res != nil && len(res.Albums) > 0 {
 					if u := pickBestAlbumImage(res.Albums, album, artist); u != "" {
-						return u
+						return u, false
 					}
 				}
 			}
@@ -173,9 +206,14 @@ func matchOnlineCoverURL(tr music.Track, plugins []music.Source) string {
 		}
 		for _, q := range trackQueries {
 			for _, src := range plugins {
-				if res, err := src.Search(q, music.SearchTracks, 0); err == nil && res != nil && len(res.Tracks) > 0 {
+				res, err := src.Search(q, music.SearchTracks, 0)
+				if err != nil {
+					hadNetErr = true
+					continue
+				}
+				if res != nil && len(res.Tracks) > 0 {
 					if u := pickBestTrackImage(res.Tracks, title, artist, album); u != "" {
-						return u
+						return u, false
 					}
 				}
 			}
@@ -183,10 +221,12 @@ func matchOnlineCoverURL(tr music.Track, plugins []music.Source) string {
 	}
 
 	// Priority 2: free public iTunes album/song search (HK then US).
-	if u := fetchITunesCoverURL(title, artist, album); u != "" {
-		return u
+	if u, ierr := fetchITunesCoverURLStatus(title, artist, album); u != "" {
+		return u, false
+	} else if ierr {
+		hadNetErr = true
 	}
-	return ""
+	return "", hadNetErr
 }
 
 func pickBestAlbumImage(albums []music.Album, wantAlbum, wantArtist string) string {
@@ -259,8 +299,8 @@ func upgradeITunesArtwork(raw string) string {
 	return raw
 }
 
-func fetchITunesCoverURL(title, artist, album string) string {
-	client := &http.Client{Timeout: 8 * time.Second}
+func fetchITunesCoverURLStatus(title, artist, album string) (string, bool) {
+	hadNetErr := false
 	query := func(term, entity, country string) string {
 		params := url.Values{
 			"term":    {term},
@@ -276,12 +316,14 @@ func fetchITunesCoverURL(title, artist, album string) string {
 			return ""
 		}
 		req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-		resp, err := client.Do(req)
+		resp, err := localCoverHTTPClient.Do(req)
 		if err != nil {
+			hadNetErr = true
 			return ""
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			hadNetErr = true
 			return ""
 		}
 		var out struct {
@@ -328,7 +370,7 @@ func fetchITunesCoverURL(title, artist, album string) string {
 		}
 		for _, country := range []string{"HK", "US"} {
 			if u := query(term, "album", country); u != "" {
-				return u
+				return u, false
 			}
 		}
 	}
@@ -336,11 +378,11 @@ func fetchITunesCoverURL(title, artist, album string) string {
 		term := buildLocalSearchQuery(title, artist)
 		for _, country := range []string{"HK", "US"} {
 			if u := query(term, "song", country); u != "" {
-				return u
+				return u, false
 			}
 		}
 	}
-	return ""
+	return "", hadNetErr
 }
 
 func updateTrackSliceImage(tracks []music.Track, ids map[string]bool, imageURL string) {
@@ -404,6 +446,5 @@ func (a *app) updateLocalTrackImageInUI(updatedIDs []string, imageURL string) {
 			}
 		}
 	}
-	_ = fmt.Sprint(len(ids))
 	a.redraw()
 }

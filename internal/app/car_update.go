@@ -1,10 +1,12 @@
 package app
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,8 +25,8 @@ import (
 )
 
 const (
-	carVersionCode    = 185
-	carUpdateRepo     = "benabcben/mygo-music-n7"
+	carVersionCode    = 186
+	carUpdateRepo     = "bieji-works/mygo-music-n7"
 	disclaimerVersion = 1
 )
 
@@ -44,6 +47,8 @@ type carUpdateState struct {
 	dialogOpen         bool
 	disclaimerOpen     bool
 	disclaimerRequired bool
+	dlGen              int
+	cancelDownload     context.CancelFunc
 }
 
 type ghRelease struct {
@@ -59,8 +64,17 @@ type ghRelease struct {
 }
 
 var (
-	reVersionCode = regexp.MustCompile(`(?i)versionCode\s*[:=]\s*(\d+)`)
-	reVersionPart = regexp.MustCompile(`\d+`)
+	reVersionCode   = regexp.MustCompile(`(?i)versionCode\s*[:=]\s*(\d+)`)
+	reConfigVersion = regexp.MustCompile(`(?i)version\s*:\s*["']([^"']+)["']`)
+	reVersionPart   = regexp.MustCompile(`\d+`)
+	carUpdateClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+		},
+	}
 )
 
 func parseVersionTuple(v string) [3]int {
@@ -122,7 +136,7 @@ func fetchBytesWithTimeout(url string, timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (&http.Client{Transport: carUpdateClient.Transport, Timeout: timeout}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -133,12 +147,38 @@ func fetchBytesWithTimeout(url string, timeout time.Duration) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
+func headOKWithTimeout(url string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
+	resp, err := (&http.Client{Transport: carUpdateClient.Transport, Timeout: timeout}).Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 400
+}
+
+func parseConfigFallbackVersion(cfgText string) (version string, code int) {
+	if m := reConfigVersion.FindStringSubmatch(cfgText); len(m) == 2 {
+		version = strings.TrimSpace(m[1])
+	}
+	if m := reVersionCode.FindStringSubmatch(cfgText); len(m) == 2 {
+		code, _ = strconv.Atoi(m[1])
+	}
+	return version, code
+}
+
 func fetchLatestCarRelease() (ghRelease, int, error) {
 	apiURL := "https://api.github.com/repos/" + carUpdateRepo + "/releases/latest"
 	var body []byte
 	var err error
 	for _, u := range []string{apiURL, "https://api.github.com/repos/" + carUpdateRepo + "/releases?per_page=1"} {
-		body, err = fetchBytesWithTimeout(u, 15*time.Second)
+		body, err = fetchBytesWithTimeout(u, 10*time.Second)
 		if err == nil {
 			var single ghRelease
 			if strings.Contains(u, "/latest") {
@@ -153,10 +193,51 @@ func fetchLatestCarRelease() (ghRelease, int, error) {
 			}
 		}
 	}
+	if rel, code, ok := fetchFallbackConfigRelease(); ok {
+		return rel, code, nil
+	}
 	if err == nil {
 		err = fmt.Errorf("empty release list")
 	}
 	return ghRelease{}, 0, err
+}
+
+func fetchFallbackConfigRelease() (ghRelease, int, bool) {
+	rawCfg := "https://raw.githubusercontent.com/" + carUpdateRepo + "/main/mygo.config.ts"
+	for _, u := range githubMirrorURLs(rawCfg) {
+		b, err := fetchBytesWithTimeout(u, 8*time.Second)
+		if err != nil {
+			continue
+		}
+		ver, code := parseConfigFallbackVersion(string(b))
+		if ver == "" || code <= 0 {
+			continue
+		}
+		tag := "v" + formatVersionLabel(ver) + "-n7"
+		apkName := fmt.Sprintf("mygo-music-%s.apk", formatVersionLabel(ver))
+		rawAPK := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", carUpdateRepo, tag, apkName)
+		reachable := false
+		for _, candidate := range githubMirrorURLs(rawAPK) {
+			if headOKWithTimeout(candidate, 8*time.Second) {
+				reachable = true
+				break
+			}
+		}
+		if !reachable {
+			continue
+		}
+		var rel ghRelease
+		rel.TagName = tag
+		rel.Name = tag
+		rel.Body = fmt.Sprintf("versionCode: %d", code)
+		rel.Assets = append(rel.Assets, struct {
+			Name               string `json:"name"`
+			Size               int64  `json:"size"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		}{Name: apkName, BrowserDownloadURL: rawAPK})
+		return rel, code, true
+	}
+	return ghRelease{}, 0, false
 }
 
 func parseReleaseVersionCode(rel ghRelease) int {
@@ -244,6 +325,10 @@ func (a *app) downloadAndInstallCarUpdate() {
 		}
 	}
 	url := a.carUpdate.downloadURL
+	a.carUpdate.dlGen++
+	gen := a.carUpdate.dlGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.carUpdate.cancelDownload = cancel
 	a.carUpdate.downloading = true
 	a.carUpdate.progress = 0
 	a.carUpdate.downloaded = 0
@@ -251,10 +336,15 @@ func (a *app) downloadAndInstallCarUpdate() {
 	a.carUpdate.err = ""
 	a.carUpdate.status = T("Downloading update package…")
 	go func() {
+		defer cancel()
 		cacheDir, err := mygo.App.Path(mygo.PathCache)
 		if err != nil {
 			a.post(func() {
+				if gen != a.carUpdate.dlGen {
+					return
+				}
 				a.carUpdate.downloading = false
+				a.carUpdate.cancelDownload = nil
 				a.carUpdate.err = err.Error()
 			})
 			return
@@ -262,7 +352,11 @@ func (a *app) downloadAndInstallCarUpdate() {
 		upDir := filepath.Join(cacheDir, "updates")
 		if err := os.MkdirAll(upDir, 0o755); err != nil {
 			a.post(func() {
+				if gen != a.carUpdate.dlGen {
+					return
+				}
 				a.carUpdate.downloading = false
+				a.carUpdate.cancelDownload = nil
 				a.carUpdate.err = err.Error()
 			})
 			return
@@ -272,15 +366,32 @@ func (a *app) downloadAndInstallCarUpdate() {
 
 		var dlErr error
 		for _, candidate := range githubMirrorURLs(url) {
-			dlErr = a.streamDownloadAPK(candidate, tmp)
+			if ctx.Err() != nil {
+				dlErr = ctx.Err()
+				break
+			}
+			dlErr = a.streamDownloadAPK(ctx, gen, candidate, tmp)
 			if dlErr == nil {
 				break
 			}
 			_ = os.Remove(tmp)
+			if ctx.Err() != nil {
+				dlErr = ctx.Err()
+				break
+			}
 		}
 		if dlErr != nil {
 			a.post(func() {
+				if gen != a.carUpdate.dlGen {
+					return
+				}
 				a.carUpdate.downloading = false
+				a.carUpdate.cancelDownload = nil
+				if ctx.Err() != nil {
+					a.carUpdate.err = ""
+					a.carUpdate.status = T("Download canceled")
+					return
+				}
 				a.carUpdate.err = dlErr.Error()
 				a.carUpdate.status = ""
 			})
@@ -289,7 +400,11 @@ func (a *app) downloadAndInstallCarUpdate() {
 		if err := verifyAPKZip(tmp); err != nil {
 			_ = os.Remove(tmp)
 			a.post(func() {
+				if gen != a.carUpdate.dlGen {
+					return
+				}
 				a.carUpdate.downloading = false
+				a.carUpdate.cancelDownload = nil
 				a.carUpdate.err = err.Error()
 				a.carUpdate.status = ""
 			})
@@ -298,14 +413,23 @@ func (a *app) downloadAndInstallCarUpdate() {
 		if err := os.Rename(tmp, target); err != nil {
 			_ = os.Remove(tmp)
 			a.post(func() {
+				if gen != a.carUpdate.dlGen {
+					return
+				}
 				a.carUpdate.downloading = false
+				a.carUpdate.cancelDownload = nil
 				a.carUpdate.err = err.Error()
 				a.carUpdate.status = ""
 			})
 			return
 		}
+		cleanupOldUpdateAPKs(upDir, filepath.Base(target))
 		a.post(func() {
+			if gen != a.carUpdate.dlGen {
+				return
+			}
 			a.carUpdate.downloading = false
+			a.carUpdate.cancelDownload = nil
 			a.carUpdate.progress = 1
 			a.carUpdate.apkPath = target
 			a.carUpdate.status = T("Download complete")
@@ -314,15 +438,44 @@ func (a *app) downloadAndInstallCarUpdate() {
 	}()
 }
 
-func (a *app) streamDownloadAPK(url, dst string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+func (a *app) cancelCarUpdateDownload() {
+	a.carUpdate.dlGen++
+	if a.carUpdate.cancelDownload != nil {
+		a.carUpdate.cancelDownload()
+		a.carUpdate.cancelDownload = nil
+	}
+	a.carUpdate.downloading = false
+	a.carUpdate.status = T("Download canceled")
+}
+
+func cleanupOldUpdateAPKs(dir, keepName string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == keepName {
+			continue
+		}
+		if strings.HasSuffix(name, ".apk") || strings.HasSuffix(name, ".apk.tmp") {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+func (a *app) streamDownloadAPK(ctx context.Context, gen int, url, dst string) error {
+	dlCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "MyGoMusic-Car/1.0")
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Transport: carUpdateClient.Transport, Timeout: 10 * time.Minute}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -341,7 +494,13 @@ func (a *app) streamDownloadAPK(url, dst string) error {
 	buf := make([]byte, 32*1024)
 	lastUI := time.Now()
 	for {
+		var timedOut atomic.Bool
+		watchdog := time.AfterFunc(30*time.Second, func() {
+			timedOut.Store(true)
+			resp.Body.Close()
+		})
 		n, rerr := resp.Body.Read(buf)
+		watchdog.Stop()
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return werr
@@ -351,6 +510,9 @@ func (a *app) streamDownloadAPK(url, dst string) error {
 				lastUI = time.Now()
 				w, tot := written, total
 				a.post(func() {
+					if gen != a.carUpdate.dlGen {
+						return
+					}
 					a.carUpdate.downloaded = w
 					a.carUpdate.total = tot
 					if tot > 0 {
@@ -363,8 +525,14 @@ func (a *app) streamDownloadAPK(url, dst string) error {
 			break
 		}
 		if rerr != nil {
+			if timedOut.Load() && dlCtx.Err() == nil {
+				return fmt.Errorf("download stalled")
+			}
 			return rerr
 		}
+	}
+	if total > 0 && written != total {
+		return fmt.Errorf("incomplete download (%d/%d)", written, total)
 	}
 	return f.Close()
 }
@@ -377,19 +545,38 @@ func verifyAPKZip(path string) error {
 	if info.Size() < 1<<20 {
 		return fmt.Errorf("downloaded file too small")
 	}
-	f, err := os.Open(path)
+	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("corrupt APK archive: %w", err)
 	}
-	defer f.Close()
-	var hdr [2]byte
-	if _, err := io.ReadFull(f, hdr[:]); err != nil {
-		return err
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name == "AndroidManifest.xml" {
+			return nil
+		}
 	}
-	if hdr[0] != 'P' || hdr[1] != 'K' {
-		return fmt.Errorf("invalid APK archive")
-	}
-	return nil
+	return fmt.Errorf("invalid APK: missing AndroidManifest.xml")
+}
+
+func (a *app) initCarInstallEvents() {
+	n7car.OnInstall(func(status int, message string) {
+		const packageInstallerStatusFailureAborted = 3
+		if status == packageInstallerStatusFailureAborted {
+			msg := T("Installation canceled")
+			a.carUpdate.status = msg
+			a.toast = msg
+			a.redraw()
+			return
+		}
+		detail := strings.TrimSpace(message)
+		if detail == "" {
+			detail = fmt.Sprintf("status %d", status)
+		}
+		a.carUpdate.err = detail
+		a.carUpdate.status = ""
+		a.toast = Tf("Install failed: %s", detail)
+		a.redraw()
+	})
 }
 
 func (a *app) launchAPKInstaller(apkPath string) {
@@ -464,7 +651,11 @@ func (a *app) carUpdateDialog(c *ui.Context) {
 			ui.Text(c, u.err).FontSize(12).TextColor(p.accent).LineHeight(1.4)
 		}
 		ui.Row(c).Gap(10).Justify(ui.End).Margin(4, 0, 0, 0).Children(func() {
-			if pillButton(c.Key("later"), nil, T("Later"), p.surfaceHi, p.text).Border(0.5, p.rim).Disabled(u.downloading).Clicked() {
+			if u.downloading {
+				if pillButton(c.Key("cancel"), nil, T("Cancel"), p.surfaceHi, p.text).Border(0.5, p.rim).Clicked() {
+					a.cancelCarUpdateDownload()
+				}
+			} else if pillButton(c.Key("later"), nil, T("Later"), p.surfaceHi, p.text).Border(0.5, p.rim).Clicked() {
 				u.dialogOpen = false
 			}
 			actionLabel := T("Download & Install")

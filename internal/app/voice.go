@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"mygo-music/internal/music"
 	"mygo-music/internal/n7car"
@@ -145,33 +146,139 @@ func (a *app) voiceLibraries() []*library {
 	return out
 }
 
+var voiceFallbackGrace = 1200 * time.Millisecond
+
+type voiceSearchOutcome struct {
+	priority int
+	tracks   []music.Track
+	playable bool
+}
+
+func tracksHavePlayable(tracks []music.Track) bool {
+	if len(tracks) == 0 {
+		return false
+	}
+	return !tracks[firstPlayable(tracks)].Unavailable
+}
+
 func (a *app) playVoiceSearch(query string) {
-	libs := a.voiceLibraries()
+	a.voiceGen++
+	gen := a.voiceGen
+	a.toast = Tf("Searching “%s”…", query)
+	a.redraw()
+
+	var searchable []*library
+	for _, lib := range a.voiceLibraries() {
+		if lib.caps["search"] {
+			searchable = append(searchable, lib)
+		}
+	}
+	if len(searchable) == 0 {
+		a.toast = Tf("No songs found for “%s”", query)
+		a.redraw()
+		return
+	}
+
 	go func() {
-		for _, lib := range libs {
-			if !lib.caps["search"] {
-				continue
+		resCh := make(chan voiceSearchOutcome, len(searchable))
+		for prio, lib := range searchable {
+			go func(priority int, src music.Source) {
+				res, err := answered(src.Search(query, music.SearchTracks, 0))
+				if err != nil || res == nil || len(res.Tracks) == 0 {
+					resCh <- voiceSearchOutcome{priority: priority}
+					return
+				}
+				resCh <- voiceSearchOutcome{
+					priority: priority,
+					tracks:   res.Tracks,
+					playable: tracksHavePlayable(res.Tracks),
+				}
+			}(prio, lib.src)
+		}
+
+		var best voiceSearchOutcome
+		bestSet := false
+		better := func(cand voiceSearchOutcome) bool {
+			if len(cand.tracks) == 0 {
+				return false
 			}
-			res, err := answered(lib.src.Search(query, music.SearchTracks, 0))
-			if err == nil && res != nil && len(res.Tracks) > 0 {
-				tracks := res.Tracks
-				a.post(func() { a.pl.PlayQueue(tracks, 0) })
-				return
+			if !bestSet {
+				return true
+			}
+			if cand.playable != best.playable {
+				return cand.playable
+			}
+			return cand.priority < best.priority
+		}
+
+		overall := time.NewTimer(6 * time.Second)
+		defer overall.Stop()
+		var grace *time.Timer
+		var graceCh <-chan time.Time
+		stopGrace := func() {
+			if grace != nil {
+				grace.Stop()
+				grace = nil
+				graceCh = nil
 			}
 		}
+		defer stopGrace()
+
+		remaining := len(searchable)
+		for remaining > 0 {
+			select {
+			case out := <-resCh:
+				remaining--
+				if better(out) {
+					best = out
+					bestSet = true
+				}
+				if bestSet && best.playable && best.priority == 0 {
+					remaining = 0
+					break
+				}
+				if bestSet && best.playable && grace == nil && remaining > 0 {
+					grace = time.NewTimer(voiceFallbackGrace)
+					graceCh = grace.C
+				}
+			case <-graceCh:
+				remaining = 0
+			case <-overall.C:
+				remaining = 0
+			}
+		}
+
+		a.post(func() {
+			if gen != a.voiceGen {
+				return
+			}
+			if len(best.tracks) > 0 {
+				idx := firstPlayable(best.tracks)
+				a.pl.PlayQueue(best.tracks, idx)
+				a.toast = Tf("Playing %s", best.tracks[idx].Name)
+				return
+			}
+			a.toast = Tf("No songs found for “%s”", query)
+		})
 	}()
 }
 
 func (a *app) playVoiceFallback(shuffle bool) {
+	a.voiceGen++
+	gen := a.voiceGen
 	libs := a.voiceLibraries()
 	go func() {
 		for _, lib := range libs {
 			if tracks := firstPlayableTracks(lib); len(tracks) > 0 {
 				a.post(func() {
+					if gen != a.voiceGen {
+						return
+					}
 					if shuffle {
 						a.pl.PlayShuffled(tracks)
 					} else {
-						a.pl.PlayQueue(tracks, 0)
+						idx := firstPlayable(tracks)
+						a.pl.PlayQueue(tracks, idx)
 					}
 				})
 				return
@@ -194,6 +301,15 @@ func firstPlayableTracks(lib *library) []music.Track {
 	if lib.caps["home"] {
 		if home, err := lib.src.Home(); err == nil && home != nil {
 			for _, sec := range home.Sections {
+				if len(sec.Tracks) > 0 {
+					return sec.Tracks
+				}
+			}
+		}
+	}
+	if lib.caps["browse"] {
+		if b, err := lib.src.Browse("songs"); err == nil && b != nil {
+			for _, sec := range b.Sections {
 				if len(sec.Tracks) > 0 {
 					return sec.Tracks
 				}

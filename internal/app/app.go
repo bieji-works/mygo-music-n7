@@ -170,12 +170,13 @@ type app struct {
 	updates     bool  // the update plugin is used (useUpdater)
 
 	carUpdate        carUpdateState
+	voiceGen         int
 	localDelete      localDeleteDialog
 	localLyricsBusy  map[string]bool
-	localLyricsTried map[string]bool
+	localLyricsTried map[string]time.Time
 	localLyricsDirty bool
 	localCoversBusy  map[string]bool
-	localCoversTried map[string]bool
+	localCoversTried map[string]time.Time
 	localCoverSem    chan struct{}
 
 	restored     bool   // playback picked up where it was left
@@ -407,6 +408,7 @@ func Run() error {
 		a.art = newArtCache(a.post)
 		a.pl = player.New(a.post)
 		a.initVoice()
+		a.initCarInstallEvents()
 		a.pl.Quiet = func(fn func()) { mygo.RunOnMain(fn) }
 		a.pl.Source = a.sourceByID
 		a.pl.Failed = a.sourceFailed
