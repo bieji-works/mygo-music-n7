@@ -478,4 +478,5 @@ var zhCN = map[string]string{
 	"Searching “%s”…":                                               "正在搜索“%s”…",
 	"Playing %s":                                                    "正在播放《%s》",
 	"No songs found for “%s”":                                       "未找到“%s”相关歌曲",
+	"Tap again to play":                                             "再点播放",
 }

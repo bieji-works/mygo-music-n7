@@ -52,7 +52,7 @@ func trackPosterPalette(tr *music.Track) posterPalette {
 		return posterPalettes[0]
 	}
 	key := strings.ToLower(strings.TrimSpace(tr.ArtistNames()))
-	if alb := strings.TrimSpace(tr.Album.Name); alb != "" {
+	if alb := strings.TrimSpace(tr.Album.Name); alb != "" && !isGenericAlbumName(alb) {
 		key += "\x00" + strings.ToLower(alb)
 	} else {
 		key += "\x00" + strings.ToLower(strings.TrimSpace(tr.Name))
@@ -117,8 +117,8 @@ func drawTrackPoster(p *ui.Painter, r ui.Rect, radius float32, tr *music.Track, 
 			p.FillGradient(r, ui.LinearGradient{
 				Angle: 180,
 				Stops: []ui.GradientStop{
-					{Color: black.Alpha(0), At: 0.38},
-					{Color: black.Alpha(0.46), At: 1.0},
+					{Color: black.Alpha(0), At: 0.28},
+					{Color: black.Alpha(0.62), At: 1.0},
 				},
 			}, 0)
 		}
@@ -160,17 +160,17 @@ func drawTrackPoster(p *ui.Painter, r ui.Rect, radius float32, tr *music.Track, 
 			}
 			sub = truncateRunes(sub, maxSubRunes)
 
-			titleSz := min(float32(24), max(float32(11.5), r.W*0.112))
-			subSz := min(float32(14.5), max(float32(9.5), r.W*0.086))
+			titleSz := min(float32(28), max(float32(12.5), r.W*0.142))
+			subSz := min(float32(15.5), max(float32(9.5), r.W*0.094))
 
 			var subH float32
-			subSpan := ui.Span{Text: sub, Size: subSz, Weight: 500, Color: white.Alpha(0.76)}
+			subSpan := ui.Span{Text: sub, Size: subSz, Weight: 600, Color: white.Alpha(0.82)}
 			if sub != "" {
 				_, subH = p.MeasureText(textW, subSpan)
 			}
 
 			var titleH float32
-			titleSpan := ui.Span{Text: title, Size: titleSz, Weight: 700, Color: white.Alpha(0.96)}
+			titleSpan := ui.Span{Text: title, Size: titleSz, Weight: 800, Color: white}
 			if title != "" {
 				_, titleH = p.MeasureText(textW, titleSpan)
 				maxH := r.H * 0.44

@@ -60,8 +60,18 @@ func TestWallPlaysTheCoverClicked(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if got := a.pl.Current().Name; got != "歌000" {
+		t.Errorf("first tap should preview, played %s", got)
+	}
+	if a.wallState.previewID != "6" {
+		t.Errorf("previewID = %q, want 6", a.wallState.previewID)
+	}
+	if err := tt.Click("歌005"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if got := a.pl.Current().Name; got != "歌005" {
-		t.Errorf("playing %s, want 歌005", got)
+		t.Errorf("second tap playing %s, want 歌005", got)
 	}
 }
 
@@ -82,6 +92,11 @@ func TestWallPlaysTheCoverSwaying(t *testing.T) {
 		x := r.X + 4 // the edge its row leads with
 		if sway > 0 {
 			x = r.X + r.W - 4
+		}
+		tt.ClickAt(x, r.Y+r.H/2)
+		tt.Frame()
+		if got := a.pl.Current().Name; got != "歌000" {
+			t.Fatalf("first click should preview, played %s", got)
 		}
 		tt.ClickAt(x, r.Y+r.H/2)
 		tt.Frame()
@@ -191,7 +206,12 @@ func TestWallTapPlaysCover(t *testing.T) {
 	tt.UsePointer(ui.PointerTouch, 0)
 	tt.ClickAt(x, y)
 	tt.Frame()
+	if got := a.pl.Current().Name; got != "歌000" {
+		t.Fatalf("first tap should preview, played %s", got)
+	}
+	tt.ClickAt(x, y)
+	tt.Frame()
 	if got := a.pl.Current().Name; got != "歌005" {
-		t.Fatalf("tap played %s, want 歌005", got)
+		t.Fatalf("second tap played %s, want 歌005", got)
 	}
 }

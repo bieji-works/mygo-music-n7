@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"mygo-music/internal/local"
 	"mygo-music/internal/lyrics"
@@ -97,6 +98,37 @@ func (a *app) recognizingLocalLyrics(tr *music.Track) bool {
 	return tr != nil && tr.Source == local.ID && a.localLyricsBusy != nil && a.localLyricsBusy[tr.ID]
 }
 
+func lyricsNeedTranslation(lines []lyrics.Line) bool {
+	if len(lines) < 3 {
+		return false
+	}
+	nonCredit := 0
+	hanLines := 0
+	for _, l := range lines {
+		if l.Translation != "" {
+			return false
+		}
+		if lyrics.IsCredit(l.Text) {
+			continue
+		}
+		nonCredit++
+		for _, r := range l.Text {
+			if unicode.In(r, unicode.Han) {
+				hanLines++
+				break
+			}
+		}
+	}
+	if nonCredit < 3 {
+		return false
+	}
+	// Japanese lyrics mix kanji with kana, so always treat them as foreign.
+	if lyrics.Lang(lines) == "ja" {
+		return true
+	}
+	return hanLines*3 < nonCredit
+}
+
 func (a *app) maybeAutoRecognizeLocalLyrics() {
 	if a.local == nil || !a.settings.localAutoLyricsEnabled() {
 		return
@@ -110,8 +142,11 @@ func (a *app) maybeAutoRecognizeLocalLyrics() {
 			return
 		}
 	}
-	if existing, err := a.local.Lyrics(tr.ID); err == nil && existing != nil && !lyrics.IsPlaceholder(lyrics.FromSource(existing)) {
-		return
+	if existing, err := a.local.Lyrics(tr.ID); err == nil && existing != nil {
+		parsed := lyrics.FromSource(existing)
+		if !lyrics.IsPlaceholder(parsed) && !lyricsNeedTranslation(parsed) {
+			return
+		}
 	}
 	a.recognizeLocalLyrics(*tr, false)
 }
@@ -156,15 +191,39 @@ func (a *app) recognizeLocalLyrics(tr music.Track, manual bool) {
 	trackPath := a.local.TrackPath(tr.ID)
 
 	go func() {
-		lrc, hadNetErr, err := runLocalLyricsPipelineWithStatus(tr, trackPath, plugins, cfg)
+		existingLrc := ""
+		existingHadLyrics := false
+		if !manual {
+			if ex, exErr := a.local.Lyrics(tr.ID); exErr == nil && ex != nil {
+				exParsed := lyrics.FromSource(ex)
+				if !lyrics.IsPlaceholder(exParsed) {
+					existingLrc = ex.LRC
+					existingHadLyrics = true
+				}
+			}
+		}
+		lrc, trc, hadNetErr, err := runLocalLyricsPipelineFull(tr, trackPath, plugins, cfg)
 		var parsed []lyrics.Line
 		if err == nil && lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-			parsed = lyrics.FromSource(&music.Lyrics{LRC: lrc})
-			if !lyrics.IsPlaceholder(parsed) {
-				err = a.local.SaveLyrics(tr.ID, lrc)
+			// When backfilling translation for a song that already has local lyrics,
+			// don't overwrite the user's existing LRC if online gave no translation.
+			if existingHadLyrics && trc == "" {
+				lrc = ""
 			} else {
-				parsed = nil
-				err = fmt.Errorf("no timed lines generated")
+				parsed = lyrics.FromSource(&music.Lyrics{LRC: lrc, Translation: trc})
+				if !lyrics.IsPlaceholder(parsed) {
+					if existingHadLyrics && existingLrc != "" && trc != "" {
+						// Preserve the existing local LRC and only attach the fetched translation.
+						if exParsed := lyrics.FromSource(&music.Lyrics{LRC: existingLrc, Translation: trc}); !lyrics.IsPlaceholder(exParsed) {
+							parsed = exParsed
+							lrc = existingLrc
+						}
+					}
+					err = a.local.SaveLyricsWithTranslation(tr.ID, lrc, trc)
+				} else {
+					parsed = nil
+					err = fmt.Errorf("no timed lines generated")
+				}
 			}
 		} else if err == nil && lrc != "" {
 			err = fmt.Errorf("no timed lines generated")
@@ -207,42 +266,69 @@ func (a *app) recognizeLocalLyrics(tr music.Track, manual bool) {
 }
 
 func sourceLyricsToLRC(l *music.Lyrics) string {
+	lrc, _ := sourceLyricsPair(l)
+	return lrc
+}
+
+func sourceLyricsPair(l *music.Lyrics) (lrc, trc string) {
 	if l == nil {
-		return ""
+		return "", ""
 	}
 	parsed := lyrics.FromSource(l)
 	if lyrics.IsPlaceholder(parsed) {
-		return ""
+		return "", ""
 	}
 	if strings.TrimSpace(l.LRC) != "" && !lyrics.IsPlaceholderLRC(l.LRC) {
-		return strings.TrimSpace(l.LRC)
-	}
-	var b strings.Builder
-	for _, line := range parsed {
-		txt := strings.TrimSpace(line.Text)
-		if txt == "" {
-			continue
+		lrc = strings.TrimSpace(l.LRC)
+	} else {
+		var b strings.Builder
+		for _, line := range parsed {
+			txt := strings.TrimSpace(line.Text)
+			if txt == "" {
+				continue
+			}
+			b.WriteString(formatLRCTime(line.At.Seconds()))
+			b.WriteString(txt)
+			b.WriteByte('\n')
 		}
-		b.WriteString(formatLRCTime(line.At.Seconds()))
-		b.WriteString(txt)
-		b.WriteByte('\n')
+		lrc = strings.TrimSpace(b.String())
 	}
-	return strings.TrimSpace(b.String())
+	if strings.TrimSpace(l.Translation) != "" {
+		trc = strings.TrimSpace(l.Translation)
+	} else {
+		var tb strings.Builder
+		for _, line := range parsed {
+			tr := strings.TrimSpace(line.Translation)
+			if tr == "" {
+				continue
+			}
+			tb.WriteString(formatLRCTime(line.At.Seconds()))
+			tb.WriteString(tr)
+			tb.WriteByte('\n')
+		}
+		trc = strings.TrimSpace(tb.String())
+	}
+	return lrc, trc
 }
 
 func runLocalLyricsPipeline(tr music.Track, trackPath string, plugins []music.Source, cfg settings) (string, error) {
-	lrc, _, err := runLocalLyricsPipelineWithStatus(tr, trackPath, plugins, cfg)
+	lrc, _, _, err := runLocalLyricsPipelineFull(tr, trackPath, plugins, cfg)
 	return lrc, err
 }
 
 func runLocalLyricsPipelineWithStatus(tr music.Track, trackPath string, plugins []music.Source, cfg settings) (string, bool, error) {
+	lrc, _, netErr, err := runLocalLyricsPipelineFull(tr, trackPath, plugins, cfg)
+	return lrc, netErr, err
+}
+
+func runLocalLyricsPipelineFull(tr music.Track, trackPath string, plugins []music.Source, cfg settings) (string, string, bool, error) {
 	title, artist := cleanLocalQuery(tr.Name, tr.ArtistNames())
 	query := buildLocalSearchQuery(title, artist)
 
 	// Tier 1: match synced lyrics from enabled online plugins, built-in Kugou public lyrics, or LRCLIB.
-	lrc, netErr := matchOnlineLyricsWithStatus(query, title, artist, tr.Length(), plugins)
+	lrc, trc, netErr := matchOnlineLyricsFull(query, title, artist, tr.Length(), plugins)
 	if lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-		return lrc, false, nil
+		return lrc, trc, false, nil
 	}
 
 	// Optional domestic LLM tag cleanup when filename tags were too noisy.
@@ -260,8 +346,8 @@ func runLocalLyricsPipelineWithStatus(tr music.Track, trackPath string, plugins 
 	if apiKey != "" && baseURL != "" && (cfg.LocalLyricsProvider == "deepseek" || cfg.LocalLyricsProvider == "doubao" || cfg.LocalLyricsProvider == "custom") {
 		if nt, na := normalizeMetaWithLLM(baseURL, apiKey, model, tr.Name, tr.ArtistNames()); nt != "" {
 			nq := buildLocalSearchQuery(nt, na)
-			if nlrc, nerr := matchOnlineLyricsWithStatus(nq, nt, na, tr.Length(), plugins); nlrc != "" && !lyrics.IsPlaceholderLRC(nlrc) {
-				return nlrc, false, nil
+			if nlrc, ntrc, nerr := matchOnlineLyricsFull(nq, nt, na, tr.Length(), plugins); nlrc != "" && !lyrics.IsPlaceholderLRC(nlrc) {
+				return nlrc, ntrc, false, nil
 			} else if nerr {
 				netErr = true
 			}
@@ -275,13 +361,13 @@ func runLocalLyricsPipelineWithStatus(tr music.Track, trackPath string, plugins 
 		}
 		lrc, err := transcribeAudioToLRC(baseURL, apiKey, model, trackPath, tr.Length(), title, artist)
 		if err != nil {
-			return "", true, err
+			return "", "", true, err
 		}
 		if lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-			return lrc, false, nil
+			return lrc, "", false, nil
 		}
 	}
-	return "", netErr, nil
+	return "", "", netErr, nil
 }
 
 func appendUniqueQuery(list []string, q string) []string {
@@ -303,15 +389,21 @@ func matchOnlineLyrics(query, title, artist string, dur time.Duration, plugins [
 }
 
 func matchOnlineLyricsWithStatus(query, title, artist string, dur time.Duration, plugins []music.Source) (string, bool) {
+	lrc, _, netErr := matchOnlineLyricsFull(query, title, artist, dur, plugins)
+	return lrc, netErr
+}
+
+func matchOnlineLyricsFull(query, title, artist string, dur time.Duration, plugins []music.Source) (string, string, bool) {
 	var queries []string
 	queries = appendUniqueQuery(queries, query)
 	if artist != "" && title != "" {
 		queries = appendUniqueQuery(queries, title)
 	}
 	if len(queries) == 0 {
-		return "", false
+		return "", "", false
 	}
 	netErr := false
+	bestLRC, bestTRC := "", ""
 	for _, q := range queries {
 		for _, src := range plugins {
 			res, err := src.Search(q, music.SearchTracks, 0)
@@ -328,25 +420,33 @@ func matchOnlineLyricsWithStatus(query, title, artist string, dur time.Duration,
 					netErr = true
 					continue
 				}
-				if lrc := sourceLyricsToLRC(l); lrc != "" {
-					return lrc, false
+				if lrc, trc := sourceLyricsPair(l); lrc != "" {
+					if trc != "" {
+						return lrc, trc, false
+					}
+					if bestLRC == "" {
+						bestLRC, bestTRC = lrc, trc
+					}
 				}
 			}
 		}
 	}
+	if bestLRC != "" {
+		return bestLRC, bestTRC, false
+	}
 	if lrc, kerr := fetchKugouPublicLyricsStatus(title, artist, dur); lrc != "" {
-		return lrc, false
+		return lrc, "", false
 	} else if kerr {
 		netErr = true
 	}
 	for _, q := range queries {
 		if lrc, lerr := fetchLRCLIBStatus(q, title, artist, dur); lrc != "" && !lyrics.IsPlaceholderLRC(lrc) {
-			return lrc, false
+			return lrc, "", false
 		} else if lerr {
 			netErr = true
 		}
 	}
-	return "", netErr
+	return "", "", netErr
 }
 
 func rankMatchedTracks(tracks []music.Track, title, artist string, dur time.Duration) []*music.Track {

@@ -179,7 +179,7 @@ func (a *app) npFromRect(w, h float32) ui.Rect {
 	if a.npFrom.W > 0 {
 		return a.npFrom
 	}
-	return ui.Rect{X: sideWidth(w) + 21, Y: h - (playerBarHeight+48)/2, W: 48, H: 48}
+	return ui.Rect{X: sideWidth(w) + 21, Y: h - (playerBarH()+48)/2, W: 48, H: 48}
 }
 
 // npMorph moves e, a cover of Now Playing, out of the player bar's cover
@@ -332,6 +332,8 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 	}
 	if a.npPane != paneWall {
 		a.wallState.track = ""
+		a.wallState.previewID = ""
+		a.wallState.previewUntil = time.Time{}
 	}
 	{
 		// The top strip drags the window; the chevron closes the view,
@@ -361,8 +363,8 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 				a.paneTabs(c)
 				a.stageStyleButton(c)
 			})
-			a.stage(c, tr, accent)
-			a.stageBar(c, tr, art, accent)
+			a.stage(c, tr, accent, pointerIn)
+			a.stageBar(c, tr, art, accent, pointerIn)
 			return
 		}
 		if a.npPane == paneWall {
@@ -614,13 +616,31 @@ func qualityBadge(c *ui.Context, st *music.Stream) {
 }
 
 // stageBar is the slim bar along the foot of the stage: what plays, where
-// it is, and the controls.
-func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color) {
+// it is, and the controls. It floats seamlessly over the backdrop without
+// a boxed card. When idle, the controls fade out while the progress bar
+// glides down to stay subtly visible along the bottom edge.
+func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, shown bool) {
 	pl := a.pl
-	ui.Column(c.Key("stage-dock")).Margin(0, 36, 20, 36).Padding(12, 24, 14, 24).Gap(10).
-		Radius(22).Background(ui.RGBA(10, 12, 18, 0.48)).Border(0.5, white.Alpha(0.14)).Shadow(0, 12, 32, -8, ui.RGBA(0, 0, 0, 0.5)).Children(func() {
-		a.npRise(a.scrubber(c.Key("stage-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 14, accent.Mix(white, 0.35)), 2)
-		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+	bar := ui.Column(c.Key("stage-dock")).Absolute().Left(0).Right(0).Bottom(0).
+		Padding(44, 48, 22, 48).Gap(10)
+	if shown {
+		bar.Gradient(ui.RGBA(0, 0, 0, 0.34), ui.Transparent, 0)
+	}
+	bar.Children(func() {
+		scrubPose := ui.Pose{}
+		if !shown {
+			// Glide down to sit cleanly along the bottom edge while controls hide.
+			scrubPose.Y = 56
+		}
+		scrubWrap := ui.Box(c.Key("stage-scrub-wrap")).AnimatePose(scrubPose, ui.Animation{Duration: 220 * time.Millisecond})
+		scrubWrap.Children(func() {
+			a.npRise(a.scrubber(c.Key("stage-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 18, accent.Mix(white, 0.35)), 2)
+		})
+		controls := ui.Row(c.Key("stage-controls")).Gap(14).AlignItems(ui.Center)
+		if !shown {
+			controls.PassThrough()
+		}
+		reveal(controls, shown).Children(func() {
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
 				if bmp := bitmap(art); bmp != nil {
 					cov := a.npMorph(c, ui.Box(c.Key(tr.ID)).Size(44, 44))

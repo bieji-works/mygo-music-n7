@@ -91,7 +91,7 @@ func spaceWords(shapes []wordShape, widths []float32, gap float32) {
 }
 
 // stage shows the lyrics of tr on the whole stage.
-func (a *app) stage(c *ui.Context, tr *music.Track, accent ui.Color) {
+func (a *app) stage(c *ui.Context, tr *music.Track, accent ui.Color, controlsShown bool) {
 	pl := a.pl
 	lines, loaded := pl.Lyrics()
 	w, h := c.Size()
@@ -155,7 +155,13 @@ func (a *app) stage(c *ui.Context, tr *music.Track, accent ui.Color) {
 			}
 
 			// The translation, and the line coming next, along the foot.
-			ui.Column(c).Absolute().Left(0).Right(0).Bottom(24).AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
+			// Sit above the resting bottom progress bar and lift further when controls show.
+			footPose := ui.Pose{}
+			if controlsShown {
+				footPose.Y = -88
+			}
+			ui.Column(c.Key("stage-foot")).Absolute().Left(0).Right(0).Bottom(46).AlignItems(ui.Center).Gap(8).PassThrough().
+				AnimatePose(footPose, ui.Animation{Duration: 220 * time.Millisecond}).Children(func() {
 				if cur >= 0 && lines[cur].Translation != "" {
 					ui.Text(c.Key("translation"), lines[cur].Translation).Lang(c.Locale()).FontSize(18).FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
 				}

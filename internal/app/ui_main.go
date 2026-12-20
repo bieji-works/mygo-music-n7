@@ -342,6 +342,15 @@ func (a *app) clearSearch() {
 // playerBarHeight is the height of the player along the foot of the pages.
 const playerBarHeight = 84
 
+// playerBarH returns a taller dock reservation on Android car displays so the
+// enlarged transport controls and scrubber remain comfortable to tap.
+func playerBarH() float32 {
+	if runtime.GOOS == "android" {
+		return 108
+	}
+	return playerBarHeight
+}
+
 // pageGap is the room between the bar over a page and its content.
 const pageGap = 12
 
@@ -353,7 +362,7 @@ func (a *app) insets(c *ui.Context) (top, bottom float32) {
 		// The edge reaches a little below the traffic lights' strip.
 		top += topEdgePad
 	}
-	return top, playerBarHeight
+	return top, playerBarH()
 }
 
 // topEdgePad is the room the edge over a page leaves below the strip, on

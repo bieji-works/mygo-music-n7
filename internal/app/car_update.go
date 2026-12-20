@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	carVersionCode    = 186
+	carVersionCode    = 187
 	carUpdateRepo     = "bieji-works/mygo-music-n7"
 	disclaimerVersion = 1
 )

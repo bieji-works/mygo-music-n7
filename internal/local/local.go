@@ -653,7 +653,14 @@ func (s *Source) DeleteTrackFile(id string) error {
 // writable, as a sidecar .lrc file beside the audio file (replacing any empty
 // or placeholder .lrc such as "[00:00.00]暂无歌词").
 func (s *Source) SaveLyrics(id, lrc string) error {
+	return s.SaveLyricsWithTranslation(id, lrc, "")
+}
+
+// SaveLyricsWithTranslation persists recognized timed LRC lyrics and optional
+// timed translation LRC in the app cache and beside the audio file when writable.
+func (s *Source) SaveLyricsWithTranslation(id, lrc, translation string) error {
 	lrc = strings.TrimSpace(strings.TrimPrefix(lrc, "\xef\xbb\xbf"))
+	translation = strings.TrimSpace(strings.TrimPrefix(translation, "\xef\xbb\xbf"))
 	if lrc == "" || lyrics.IsPlaceholderLRC(lrc) {
 		return nil
 	}
@@ -663,6 +670,9 @@ func (s *Source) SaveLyrics(id, lrc string) error {
 	}
 	if err := writeAtomic(s.cachedLyricsPath(id), []byte(lrc+"\n")); err != nil {
 		return err
+	}
+	if translation != "" && !lyrics.IsPlaceholderLRC(translation) {
+		_ = writeAtomic(s.cachedTranslationPath(id), []byte(translation+"\n"))
 	}
 	if it.Path != "" {
 		base := strings.TrimSuffix(it.Path, filepath.Ext(it.Path))
@@ -683,8 +693,32 @@ func (s *Source) SaveLyrics(id, lrc string) error {
 		if writeSidecar {
 			_ = os.WriteFile(sidecar, []byte(lrc+"\n"), 0o644)
 		}
+		if translation != "" && !lyrics.IsPlaceholderLRC(translation) {
+			tSidecar := base + ".t.lrc"
+			if _, err := os.Stat(tSidecar); os.IsNotExist(err) {
+				_ = os.WriteFile(tSidecar, []byte(translation+"\n"), 0o644)
+			}
+		}
 	}
 	return nil
+}
+
+func (s *Source) cachedTranslationPath(id string) string {
+	return strings.TrimSuffix(s.cachedLyricsPath(id), ".lrc") + ".t.lrc"
+}
+
+func (s *Source) readTranslation(id, basePath string) string {
+	if text, ok := readValidLRCFile(s.cachedTranslationPath(id)); ok {
+		return text
+	}
+	if basePath != "" {
+		for _, ext := range []string{".t.lrc", ".tr.lrc", ".T.LRC", ".TR.LRC"} {
+			if text, ok := readValidLRCFile(basePath + ext); ok {
+				return text
+			}
+		}
+	}
+	return ""
 }
 
 func readValidLRCFile(path string) (string, bool) {
@@ -707,13 +741,14 @@ func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 	if !ok {
 		return nil, music.ErrUnavailable
 	}
-	if text, ok := readValidLRCFile(s.cachedLyricsPath(id)); ok {
-		return &music.Lyrics{LRC: text}, nil
-	}
 	base := strings.TrimSuffix(it.Path, filepath.Ext(it.Path))
+	trc := s.readTranslation(id, base)
+	if text, ok := readValidLRCFile(s.cachedLyricsPath(id)); ok {
+		return &music.Lyrics{LRC: text, Translation: trc}, nil
+	}
 	for _, ext := range []string{".lrc", ".LRC"} {
 		if text, ok := readValidLRCFile(base + ext); ok {
-			return &music.Lyrics{LRC: text}, nil
+			return &music.Lyrics{LRC: text, Translation: trc}, nil
 		}
 	}
 	f, err := os.Open(it.Path)
@@ -726,7 +761,7 @@ func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 		size = info.Size()
 	}
 	if t := readTags(f, fileType(f, it.Path), size); lrcTime.MatchString(t.lyrics) && !lyrics.IsPlaceholderLRC(t.lyrics) {
-		return &music.Lyrics{LRC: t.lyrics}, nil
+		return &music.Lyrics{LRC: t.lyrics, Translation: trc}, nil
 	}
 	return &music.Lyrics{}, nil
 }

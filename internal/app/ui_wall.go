@@ -35,8 +35,10 @@ type wallState struct {
 	pan   ui.Point // where the trackpad moved it, besides
 	shown ui.Point // where Draggable showed it in the last frame
 	// The song the wall last brought into view, 0 until it shows.
-	track string
-	tap   ui.Point
+	track        string
+	previewID    string    // track selected for preview; a second tap plays it
+	previewUntil time.Time // auto-clear preview back to clean covers after idle
+	tap          ui.Point
 }
 
 // wallLayout is how the wall lays out its covers in an area: as many
@@ -247,6 +249,14 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 		// The rows sway while the song plays, and settle while it is paused.
 		swaying := pl.Playing() && !c.Preferences().ReduceMotion
 		now := c.Now()
+		if ws.previewID != "" && !ws.previewUntil.IsZero() {
+			if !now.Before(ws.previewUntil) {
+				ws.previewID = ""
+				ws.previewUntil = time.Time{}
+			} else {
+				c.After(ws.previewUntil.Sub(now))
+			}
+		}
 		if swaying {
 			_, turn := rowSwayTarget(0, now)
 			c.After(turn)
@@ -307,21 +317,36 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 							break
 						}
 						lift := float32(1)
+						previewed := ws.previewID != "" && ws.previewID == queue[i].ID
 						switch {
 						case i == playing:
 							lift = 1.08
+						case previewed:
+							lift = 1.07
 						case i == hover && pressed:
 							lift = 0.96
 						case i == hover:
 							lift = 1.04
 						}
-						a.wallTile(c, &queue[i], i, float32(col)*wallPitch, i == playing, i == hover, lift)
+						a.wallTile(c, &queue[i], i, float32(col)*wallPitch, i == playing, i == hover, previewed, lift)
 					}
 				})
 			}
 		})
-		if clicked && hover >= 0 && hover != playing && !queue[hover].Unavailable {
-			pl.Jump(hover)
+		if clicked && hover >= 0 && !queue[hover].Unavailable {
+			id := queue[hover].ID
+			if hover == playing {
+				ws.previewID = ""
+				ws.previewUntil = time.Time{}
+			} else if ws.previewID == id {
+				ws.previewID = ""
+				ws.previewUntil = time.Time{}
+				pl.Jump(hover)
+			} else {
+				ws.previewID = id
+				ws.previewUntil = now.Add(6 * time.Second)
+				c.After(6 * time.Second)
+			}
 		}
 	})
 }
@@ -349,35 +374,41 @@ func rowSwayTarget(r int, now time.Time) (float32, time.Duration) {
 }
 
 // wallTile is the cover of the i-th song of the queue, tr, x along its
-// row, scaled to lift: the song playing stands out,
-// ringed, and the one under the pointer says what it is.
-func (a *app) wallTile(c *ui.Context, tr *music.Track, i int, x float32, playing, hovered bool, lift float32) {
+// row, scaled to lift: the song playing stands out, ringed; tapping another
+// cover selects it for preview with its info overlay, and tapping it again plays.
+func (a *app) wallTile(c *ui.Context, tr *music.Track, i int, x float32, playing, hovered, previewed bool, lift float32) {
 	tile := ui.Box(c.Key(i)).Absolute().Left(x).Top(0).Size(wallTile, wallTile).Radius(12).
 		Label(tr.Name).ContextMenu(a.songItems(tr, ""))
 	tile.AnimatePose(ui.Pose{Scale: lift}, ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.2}})
 	if tr.Unavailable {
 		tile.Opacity(0.4)
 	}
-	if playing {
+	if playing || previewed {
 		tile.Shadow(0, 14, 30, -8, ui.RGBA(0, 0, 0, 0.6))
 	}
 	tile.Children(func() {
 		a.trackCover(c, tr, 240, wallTile, 12, true)
-		if hovered && tr.Album.ImageURL != "" {
-			// Its name and artists over a shade along its foot, on the
-			// cover, so that they move with it.
-			ui.Column(c.Key("caption")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Padding(8).Gap(1).
+		if previewed || (hovered && tr.Album.ImageURL != "") {
+			// Show song name and artist over a dark scrim (for both artwork and
+			// generated poster covers when previewed).
+			ui.Column(c.Key("caption")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Padding(8).Gap(2).
 				Justify(ui.End).PassThrough().TextColor(white).
-				Gradient(ui.RGBA(0, 0, 0, 0.78), ui.Transparent, 0).
+				Gradient(ui.RGBA(0, 0, 0, 0.86), ui.RGBA(0, 0, 0, 0.16), 0).
 				Children(func() {
-					ui.Text(c, tr.Name).FontSize(12).FontWeight(700).SingleLine()
+					if previewed && !playing {
+						ui.Text(c, T("Tap again to play")).FontSize(9.5).FontWeight(700).TextColor(white.Alpha(0.92)).
+							Padding(2, 6).Radius(999).Background(ui.RGBA(0, 0, 0, 0.48)).AlignSelf(ui.Start).Margin(0, 0, 2, 0)
+					}
+					ui.Text(c, tr.Name).FontSize(12.5).FontWeight(700).MaxLines(2)
 					if names := tr.ArtistNames(); names != "" {
-						ui.Text(c, names).FontSize(10.5).TextColor(white.Alpha(0.7)).SingleLine()
+						ui.Text(c, names).FontSize(10.5).TextColor(white.Alpha(0.78)).SingleLine()
 					}
 				})
 		}
 		if playing {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Border(2, white.Alpha(0.9)).PassThrough()
+		} else if previewed {
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Border(2, a.pal.accent.Mix(white, 0.45)).PassThrough()
 		}
 	})
 }

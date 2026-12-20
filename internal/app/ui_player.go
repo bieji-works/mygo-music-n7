@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -63,13 +64,19 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	}
 	hot := s.Hovered() || pressed
 	thick := float32(4)
-	if hot {
+	if runtime.GOOS == "android" {
 		thick = 6
+	}
+	if hot {
+		thick += 2
 	}
 	thick = s.AnimateTo("thick", thick, ui.Snappy)
 	knob := float32(0)
+	if runtime.GOOS == "android" {
+		knob = 0.9
+	}
 	if hot {
-		knob = 1
+		knob = 1.15
 	}
 	knob = s.AnimateTo("knob", knob, ui.Snappy)
 	// The smoke settles away as the music pauses, and while dragging.
@@ -223,7 +230,11 @@ func (a *app) tickTimes(c *ui.Context) {
 // percent over it. The wheel over the speaker turns it up and down
 // without opening it.
 func (a *app) volumeButton(c *ui.Context, color ui.Color) {
-	b := iconButton(c.Key("volume-button"), volumeIcon(a.volume), 16, color, T("Volume"))
+	iconSize := float32(16)
+	if runtime.GOOS == "android" {
+		iconSize = 22
+	}
+	b := iconButton(c.Key("volume-button"), volumeIcon(a.volume), iconSize, color, T("Volume"))
 	if b.Clicked() {
 		a.volumeOpen = !a.volumeOpen
 	}
@@ -421,12 +432,24 @@ func (a *app) playerBar(c *ui.Context) {
 	a.tickTimes(c)
 	// Over the foot of the page: while content is under it, its edge frosts
 	// it, with a hairline along the top.
-	edge := ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight).
+	barH := playerBarH()
+	edge := ui.Box(c.Key("bottom-edge")).Absolute().Left(0).Right(0).Bottom(0).Height(barH).
 		Material(glass.ScrollEdge{Hard: true, Bottom: true, Background: p.bg})
 	edge.Opacity(edgeShown(edge, a.underBottom))
 	if carNarrow(c) {
 		a.compactPlayerBar(c, tr)
 		return
+	}
+	car := runtime.GOOS == "android"
+	dockH, dockPadX, dockRadius, dockGap := float32(68), float32(16), float32(18), float32(18)
+	coverSize, titleSize, subSize, likeSize := float32(48), float32(14), float32(12), float32(16)
+	ctrlW, ctrlMinW, transportSize, scrubH, timeSize, timeW := float32(450), float32(300), float32(18), float32(14), float32(11), float32(34)
+	sideIconSize, sideGap := float32(16), float32(6)
+	if car {
+		dockH, dockPadX, dockRadius, dockGap = 92, 20, 22, 20
+		coverSize, titleSize, subSize, likeSize = 58, 15.5, 13, 20
+		ctrlW, ctrlMinW, transportSize, scrubH, timeSize, timeW = 540, 360, 26, 24, 12.5, 40
+		sideIconSize, sideGap = 22, 10
 	}
 	dockBg := p.surface
 	if p.dark && tr != nil && a.npArt != nil && !a.npArt.failed {
@@ -435,18 +458,18 @@ func (a *app) playerBar(c *ui.Context) {
 	// The controls keep the middle, between sides that share what is left:
 	// narrower, the middle gives up to 140 DIPs, and what plays keeps room
 	// for its cover, some of its title and its heart.
-	const controls = 3*32 + 2*6 // lyrics, queue and the speaker
-	dock := ui.Row(c.Key("player-dock")).Absolute().Left(14).Right(14).Bottom(8).Height(68).PaddingX(16).Gap(18).
-		Radius(18).AlignItems(ui.Center).Background(dockBg).Border(0.5, p.rim).Shadow(0, 10, 28, -6, p.cardShade)
+	controls := 3*(sideIconSize+16) + 2*sideGap // lyrics, queue and the speaker
+	dock := ui.Row(c.Key("player-dock")).Absolute().Left(14).Right(14).Bottom(8).Height(dockH).PaddingX(dockPadX).Gap(dockGap).
+		Radius(dockRadius).AlignItems(ui.Center).Background(dockBg).Border(0.5, p.rim).Shadow(0, 10, 28, -6, p.cardShade)
 	dock.Children(func() {
 		// What plays.
 		ui.Row(c).Grow(1).Basis(0).MinWidth(150).Children(func() {
 			if tr == nil {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(48, 48).Radius(10).Background(p.hover).Border(0.5, p.rim).Center().Children(func() {
+					ui.Box(c).Size(coverSize, coverSize).Radius(10).Background(p.hover).Border(0.5, p.rim).Center().Children(func() {
 						ui.Icon(c, iconNote).Size(18, 18).TextColor(p.faint)
 					})
-					ui.Text(c, T("Not Playing")).FontSize(13).TextColor(p.muted)
+					ui.Text(c, T("Not Playing")).FontSize(titleSize - 1).TextColor(p.muted)
 				})
 				return
 			}
@@ -455,7 +478,7 @@ func (a *app) playerBar(c *ui.Context) {
 			info.Children(func() {
 				// Now Playing grows out of the cover, which is gone from the
 				// bar while it shows.
-				mini := ui.Box(c.Key("mini-cover")).Size(48, 48).Shrink(0)
+				mini := ui.Box(c.Key("mini-cover")).Size(coverSize, coverSize).Shrink(0)
 				if b := mini.LayoutBounds(); b.W > 0 {
 					a.npFrom = b
 				}
@@ -463,7 +486,7 @@ func (a *app) playerBar(c *ui.Context) {
 					mini.Opacity(0)
 				}
 				mini.Children(func() {
-					a.trackCover(c, tr, 120, 48, npFromRadius, false).Shadow(0, 2, 8, 0, p.cardShade)
+					a.trackCover(c, tr, 120, coverSize, npFromRadius, false).Shadow(0, 2, 8, 0, p.cardShade)
 					if hovered {
 						ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(npFromRadius).Center().
 							Background(ui.RGBA(0, 0, 0, 0.35)).TextColor(ui.RGB(255, 255, 255)).Children(func() {
@@ -472,7 +495,7 @@ func (a *app) playerBar(c *ui.Context) {
 					}
 				})
 				ui.Column(c).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
+					ui.Text(c, tr.Name).FontSize(titleSize).FontWeight(600).SingleLine()
 					// What it is waiting on shows in place of the artists.
 					var sub string
 					color := p.muted
@@ -483,30 +506,30 @@ func (a *app) playerBar(c *ui.Context) {
 						sub, color = pl.Err(), p.accent
 					}
 					if sub == "" {
-						a.artistLinks(c, tr, p.muted, p.text).FontSize(12).SingleLine()
+						a.artistLinks(c, tr, p.muted, p.text).FontSize(subSize).SingleLine()
 					} else {
-						ui.Text(c, sub).FontSize(12).TextColor(color).SingleLine()
+						ui.Text(c, sub).FontSize(subSize).TextColor(color).SingleLine()
 					}
 				})
 			})
 			if info.Clicked() {
 				a.nowPlaying = true
 			}
-			a.likeButton(c.Key("like"), tr, 16, p.muted).Margin(0, 0, 0, 4).Shrink(0)
+			a.likeButton(c.Key("like"), tr, likeSize, p.muted).Margin(0, 0, 0, 4).Shrink(0)
 		})
 
 		// Controls over the progress.
-		ui.Column(c).Width(450).Shrink(1).MinWidth(300).Gap(0).AlignItems(ui.Stretch).Children(func() {
-			a.transport(c, p.text, p.muted, p.accent, 18)
+		ui.Column(c).Width(ctrlW).Shrink(1).MinWidth(ctrlMinW).Gap(2).AlignItems(ui.Stretch).Children(func() {
+			a.transport(c, p.text, p.muted, p.accent, transportSize)
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
-				ui.Text(c, clock(pl.Position())).FontSize(11).FontFeatures("tnum").TextColor(p.muted).Width(34).TextAlign(ui.End)
-				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, p.text.Alpha(0.75), 14, p.accent).Grow(1)
-				ui.Text(c, clock(pl.Duration())).FontSize(11).FontFeatures("tnum").TextColor(p.muted).Width(34)
+				ui.Text(c, clock(pl.Position())).FontSize(timeSize).FontFeatures("tnum").TextColor(p.muted).Width(timeW).TextAlign(ui.End)
+				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, p.text.Alpha(0.85), scrubH, p.accent).Grow(1)
+				ui.Text(c, clock(pl.Duration())).FontSize(timeSize).FontFeatures("tnum").TextColor(p.muted).Width(timeW)
 			})
 		})
 
 		// Lyrics and volume.
-		ui.Row(c).Grow(1).Basis(0).MinWidth(controls).Justify(ui.End).AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Row(c).Grow(1).Basis(0).MinWidth(controls).Justify(ui.End).AlignItems(ui.Center).Gap(sideGap).Children(func() {
 			lyr := p.muted
 			if a.nowPlaying {
 				lyr = p.accent
@@ -515,10 +538,10 @@ func (a *app) playerBar(c *ui.Context) {
 			if tr != nil && tr.ShowID != "" {
 				label = T("About This Episode")
 			}
-			if iconButton(c.Key("lyrics"), iconLyrics, 16, lyr, label).Clicked() && tr != nil {
+			if iconButton(c.Key("lyrics"), iconLyrics, sideIconSize, lyr, label).Clicked() && tr != nil {
 				a.nowPlaying, a.npPane = true, a.lyricsPaneChosen()
 			}
-			if iconButton(c.Key("queue"), iconQueue, 16, p.muted, T("Queue")).Clicked() && tr != nil {
+			if iconButton(c.Key("queue"), iconQueue, sideIconSize, p.muted, T("Queue")).Clicked() && tr != nil {
 				a.nowPlaying, a.npPane = true, paneQueue
 			}
 			a.volumeButton(c, p.text.Alpha(0.75))

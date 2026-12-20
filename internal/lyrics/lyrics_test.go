@@ -157,3 +157,17 @@ func TestIsPlaceholder(t *testing.T) {
 		t.Error("multi-line lyrics must not be placeholder")
 	}
 }
+
+func TestBilingualSameTimestampLRC(t *testing.T) {
+	lrc := "[00:10.00]I want my tears back now\n[00:10.00]我想要回我的泪水\n[00:15.00]Where is the wonder\n[00:15.00]奇迹在哪里\n"
+	lines := Build(lrc, "")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %+v", len(lines), lines)
+	}
+	if lines[0].Text != "I want my tears back now" || lines[0].Translation != "我想要回我的泪水" {
+		t.Fatalf("unexpected line[0]: %+v", lines[0])
+	}
+	if lines[1].Text != "Where is the wonder" || lines[1].Translation != "奇迹在哪里" {
+		t.Fatalf("unexpected line[1]: %+v", lines[1])
+	}
+}

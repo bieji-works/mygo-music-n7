@@ -111,9 +111,23 @@ func FromSource(l *music.Lyrics) []Line {
 func Build(lrc, translation string) []Line {
 	var lines []Line
 	for _, l := range parseLRC(lrc) {
-		if l.Text != "" {
-			lines = append(lines, l)
+		if l.Text == "" {
+			continue
 		}
+		// Many downloaded local .lrc files store bilingual lines at the same
+		// timestamp: original lyric followed immediately by its translation.
+		if translation == "" && len(lines) > 0 && lines[len(lines)-1].Translation == "" {
+			prev := &lines[len(lines)-1]
+			gap := l.At - prev.At
+			if gap < 0 {
+				gap = -gap
+			}
+			if gap <= 50*time.Millisecond && isLikelyTranslationPair(prev.Text, l.Text) {
+				prev.Translation = l.Text
+				continue
+			}
+		}
+		lines = append(lines, l)
 	}
 	for i := range lines {
 		end := lines[i].At + 6*time.Second
@@ -193,6 +207,44 @@ func SpreadWords(text string, start, end time.Duration) []Word {
 
 func isCJK(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+func hasHan(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLikelyTranslationPair(first, second string) bool {
+	if first == "" || second == "" || first == second {
+		return false
+	}
+	if IsCredit(first) || IsCredit(second) {
+		return false
+	}
+	// If one line has Han (Chinese translation) and the other does not, or the
+	// first line has Japanese kana and the second has Han without kana, pair them.
+	fHan, sHan := hasHan(first), hasHan(second)
+	if !fHan && sHan {
+		return true
+	}
+	fKana, sKana := false, false
+	for _, r := range first {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana) {
+			fKana = true
+			break
+		}
+	}
+	for _, r := range second {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana) {
+			sKana = true
+			break
+		}
+	}
+	return fKana && !sKana && sHan
 }
 
 // Lang answers "ja" for lyrics in Japanese, any of whose lines has kana,

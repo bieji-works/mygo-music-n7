@@ -22,6 +22,35 @@ func isGenericTrackTitle(s string) bool {
 	return reGenericTitle.MatchString(strings.TrimSpace(s))
 }
 
+var genericAlbumNames = map[string]bool{
+	"unknown": true, "unknown album": true, "single": true, "singles": true,
+	"demo": true, "various": true, "various artists": true, "collection": true,
+	"best": true, "greatest hits": true, "music": true, "download": true,
+	"精选": true, "精选集": true, "合集": true, "单曲": true, "车载": true,
+	"车载音乐": true, "抖音": true, "抖音热歌": true, "无损": true, "未知专辑": true,
+	"未知": true, "本地音乐": true, "下载": true, "网络歌曲": true, "流行": true,
+}
+
+func isGenericAlbumName(s string) bool {
+	clean := strings.ToLower(strings.TrimSpace(s))
+	if clean == "" || isGenericTrackTitle(clean) {
+		return true
+	}
+	return genericAlbumNames[clean]
+}
+
+var versionTags = []string{"dj", "remix", "live", "伴奏", "instrumental", "karaoke", "纯音乐", "翻唱"}
+
+func versionMismatchPenalty(want, cand string) int {
+	lw, lc := strings.ToLower(want), strings.ToLower(cand)
+	for _, tag := range versionTags {
+		if strings.Contains(lc, tag) && !strings.Contains(lw, tag) {
+			return 3
+		}
+	}
+	return 0
+}
+
 func coverDedupeKey(tr music.Track) string {
 	if tr.Album.ID != "" {
 		return "album:" + tr.Album.ID
@@ -173,7 +202,7 @@ func matchOnlineCoverResult(tr music.Track, plugins []music.Source) (string, boo
 	hadNetErr := false
 
 	// Priority 1: enabled online music plugins.
-	if album != "" {
+	if album != "" && !isGenericAlbumName(album) {
 		var albumQueries []string
 		if artist != "" {
 			albumQueries = appendUniqueQuery(albumQueries, artist+" "+album)
@@ -230,6 +259,9 @@ func matchOnlineCoverResult(tr music.Track, plugins []music.Source) (string, boo
 }
 
 func pickBestAlbumImage(albums []music.Album, wantAlbum, wantArtist string) string {
+	if isGenericAlbumName(wantAlbum) {
+		return ""
+	}
 	la, lr := strings.ToLower(wantAlbum), strings.ToLower(wantArtist)
 	bestScore := 0
 	bestURL := ""
@@ -241,15 +273,21 @@ func pickBestAlbumImage(albums []music.Album, wantAlbum, wantArtist string) stri
 		ca := strings.ToLower(al.Name)
 		cr := strings.ToLower(artistNames(al.Artists))
 		score := 0
+		albumMatched := false
 		if ca == la {
 			score += 4
+			albumMatched = true
 		} else if la != "" && (strings.Contains(ca, la) || strings.Contains(la, ca)) {
 			score += 2
+			albumMatched = true
+		}
+		if !albumMatched {
+			continue
 		}
 		if lr != "" && (cr == lr || strings.Contains(cr, lr) || strings.Contains(lr, cr)) {
 			score += 3
 		}
-		if score > bestScore && score >= 3 {
+		if score > bestScore && (score >= 4 || (lr == "" && ca == la)) {
 			bestScore = score
 			bestURL = al.ImageURL
 		}
@@ -259,6 +297,7 @@ func pickBestAlbumImage(albums []music.Album, wantAlbum, wantArtist string) stri
 
 func pickBestTrackImage(tracks []music.Track, wantTitle, wantArtist, wantAlbum string) string {
 	lt, lr, la := strings.ToLower(wantTitle), strings.ToLower(wantArtist), strings.ToLower(wantAlbum)
+	genericAlb := isGenericAlbumName(wantAlbum)
 	bestScore := 0
 	bestURL := ""
 	for i := range tracks {
@@ -270,16 +309,23 @@ func pickBestTrackImage(tracks []music.Track, wantTitle, wantArtist, wantAlbum s
 		cr := strings.ToLower(cand.ArtistNames())
 		ca := strings.ToLower(cand.Album.Name)
 		score := 0
+		titleMatched := false
 		if ct == lt {
-			score += 3
+			score += 4
+			titleMatched = true
 		} else if lt != "" && (strings.Contains(ct, lt) || strings.Contains(lt, ct)) {
 			score += 2
+			titleMatched = true
 		}
 		if lr != "" && (cr == lr || strings.Contains(cr, lr) || strings.Contains(lr, cr)) {
 			score += 3
 		}
-		if la != "" && (ca == la || strings.Contains(ca, la) || strings.Contains(la, ca)) {
+		if !genericAlb && la != "" && (ca == la || strings.Contains(ca, la) || strings.Contains(la, ca)) {
 			score += 2
+		}
+		score -= versionMismatchPenalty(wantTitle, cand.Name)
+		if !titleMatched && !(lr != "" && !genericAlb && score >= 5) {
+			continue
 		}
 		if score > bestScore && (score >= 4 || (lr == "" && ct == lt)) {
 			bestScore = score
@@ -338,6 +384,7 @@ func fetchITunesCoverURLStatus(title, artist, album string) (string, bool) {
 			return ""
 		}
 		la, lr, lt := strings.ToLower(album), strings.ToLower(artist), strings.ToLower(title)
+		genericAlb := isGenericAlbumName(album)
 		bestScore := 0
 		bestURL := ""
 		for _, r := range out.Results {
@@ -346,15 +393,22 @@ func fetchITunesCoverURLStatus(title, artist, album string) (string, bool) {
 			}
 			ca, cr, ct := strings.ToLower(r.CollectionName), strings.ToLower(r.ArtistName), strings.ToLower(r.TrackName)
 			score := 0
-			if la != "" && (ca == la || strings.Contains(ca, la) || strings.Contains(la, ca)) {
+			matchedName := false
+			if !genericAlb && la != "" && (ca == la || strings.Contains(ca, la) || strings.Contains(la, ca)) {
 				score += 3
+				matchedName = true
 			}
 			if lt != "" && !isGenericTrackTitle(title) && (ct == lt || strings.Contains(ct, lt) || strings.Contains(lt, ct)) {
 				score += 3
+				matchedName = true
+			}
+			if !matchedName {
+				continue
 			}
 			if lr != "" && (cr == lr || strings.Contains(cr, lr) || strings.Contains(lr, cr)) {
 				score += 3
 			}
+			score -= versionMismatchPenalty(title, r.TrackName)
 			if score > bestScore && score >= 4 {
 				bestScore = score
 				bestURL = upgradeITunesArtwork(r.ArtworkURL100)
@@ -363,7 +417,7 @@ func fetchITunesCoverURLStatus(title, artist, album string) (string, bool) {
 		return bestURL
 	}
 
-	if album != "" {
+	if album != "" && !isGenericAlbumName(album) {
 		term := album
 		if artist != "" {
 			term = artist + " " + album

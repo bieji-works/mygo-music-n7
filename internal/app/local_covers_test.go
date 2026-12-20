@@ -212,3 +212,25 @@ func TestLocalCoverResultReportsNetworkError(t *testing.T) {
 		t.Fatalf("error cooldown %v should be much shorter than no-result cooldown %v", localMatchErrorCooldown, localMatchNoResultCooldown)
 	}
 }
+
+func TestLocalCoverMatchingStrictness(t *testing.T) {
+	// Artist-only album match must not pick an unrelated album cover.
+	albums := []music.Album{
+		{Name: "Unrelated Album", Artists: []music.Artist{{Name: "Nightwish"}}, ImageURL: "https://example.com/wrong.jpg"},
+	}
+	if got := pickBestAlbumImage(albums, "Imaginaerum", "Nightwish"); got != "" {
+		t.Fatalf("expected empty URL for unrelated album, got %q", got)
+	}
+	if got := pickBestAlbumImage(albums, "精选集", "Nightwish"); got != "" {
+		t.Fatalf("expected empty URL for generic album name, got %q", got)
+	}
+
+	// Track matching must prefer the original over a DJ/Remix mismatch.
+	tracks := []music.Track{
+		{Name: "晴天 (DJ版)", Artists: []music.Artist{{Name: "周杰伦"}}, Album: music.Album{ImageURL: "https://example.com/dj.jpg"}},
+		{Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Album: music.Album{ImageURL: "https://example.com/orig.jpg"}},
+	}
+	if got := pickBestTrackImage(tracks, "晴天", "周杰伦", ""); got != "https://example.com/orig.jpg" {
+		t.Fatalf("got %q, want original cover", got)
+	}
+}

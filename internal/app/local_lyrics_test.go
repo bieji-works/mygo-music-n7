@@ -117,3 +117,37 @@ func TestMatchOnlineLyricsReportsNetworkError(t *testing.T) {
 		t.Fatal("expected search error")
 	}
 }
+
+func TestSourceLyricsPairPreservesTranslation(t *testing.T) {
+	l := &music.Lyrics{
+		LRC:         "[00:01.00]Hello world\n[00:04.00]Goodbye",
+		Translation: "[00:01.00]你好世界\n[00:04.00]再见",
+	}
+	lrc, trc := sourceLyricsPair(l)
+	if lrc == "" || !strings.Contains(trc, "你好世界") {
+		t.Fatalf("expected translation preserved, got lrc=%q trc=%q", lrc, trc)
+	}
+	if lines := lyrics.FromSource(&music.Lyrics{LRC: lrc, Translation: trc}); len(lines) != 2 || lines[0].Translation != "你好世界" {
+		t.Fatalf("unexpected parsed lines: %+v", lines)
+	}
+
+	// Structured Lines with Translation only (no Translation LRC string).
+	l2 := &music.Lyrics{
+		Lines: []music.LyricLine{
+			{Start: 1000, End: 4000, Text: "Line A", Translation: "第一句"},
+			{Start: 4000, End: 7000, Text: "Line B", Translation: "第二句"},
+			{Start: 7000, End: 9000, Text: "Line C", Translation: "第三句"},
+		},
+	}
+	lrc2, trc2 := sourceLyricsPair(l2)
+	if !strings.Contains(trc2, "第一句") || !strings.Contains(lrc2, "Line A") {
+		t.Fatalf("expected structured translation reconstructed, got lrc=%q trc=%q", lrc2, trc2)
+	}
+
+	if !lyricsNeedTranslation(lyrics.Build("[00:01.00]Hello\n[00:03.00]World\n[00:05.00]Again", "")) {
+		t.Fatal("foreign lyrics without translation should request translation")
+	}
+	if lyricsNeedTranslation(lyrics.Build("[00:01.00]你好\n[00:03.00]世界\n[00:05.00]再见", "")) {
+		t.Fatal("Chinese lyrics should not request translation")
+	}
+}
