@@ -94,6 +94,7 @@ type settings struct {
 	DisclaimerAccepted  int       `json:"disclaimerAccepted,omitempty"`
 	CarAutoCheckUpdates *bool     `json:"carAutoCheckUpdates,omitempty"`
 	CarUpdateChecked    time.Time `json:"carUpdateChecked,omitzero"`
+	ChristmasTheme      *bool     `json:"christmasTheme,omitempty"`
 	LocalAutoLyrics     *bool     `json:"localAutoLyrics,omitempty"`
 	LocalAutoCovers     *bool     `json:"localAutoCovers,omitempty"`
 	LocalLyricsProvider string    `json:"localLyricsProvider,omitempty"`

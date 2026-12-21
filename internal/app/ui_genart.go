@@ -45,6 +45,8 @@ var posterPalettes = []posterPalette{
 	{ui.Hex("#663924"), ui.Hex("#1e100a"), ui.Hex("#e88c61"), ui.RGB(218, 128, 92)},
 }
 
+var christmasPosterOn bool
+
 // trackPosterPalette selects a deterministic rich palette for tr so songs from
 // the same album share a visual identity while distinct tracks stay varied.
 func trackPosterPalette(tr *music.Track) posterPalette {
@@ -61,6 +63,24 @@ func trackPosterPalette(tr *music.Track) posterPalette {
 	_, _ = h.Write([]byte(key))
 	idx := int(h.Sum32()) % len(posterPalettes)
 	return posterPalettes[idx]
+}
+
+func activePosterPalette(tr *music.Track) posterPalette {
+	if !christmasPosterOn {
+		return trackPosterPalette(tr)
+	}
+	if tr == nil {
+		return christmasPosterPalettes[0]
+	}
+	key := strings.ToLower(strings.TrimSpace(tr.ArtistNames()))
+	if alb := strings.TrimSpace(tr.Album.Name); alb != "" && !isGenericAlbumName(alb) {
+		key += "\x00" + strings.ToLower(alb)
+	} else {
+		key += "\x00" + strings.ToLower(strings.TrimSpace(tr.Name))
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return christmasPosterPalettes[int(h.Sum32())%len(christmasPosterPalettes)]
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -85,7 +105,7 @@ func truncateRunes(s string, maxRunes int) string {
 // arcs, top-right radial glow, and optional crisp title/artist typography for
 // tracks missing album artwork.
 func drawTrackPoster(p *ui.Painter, r ui.Rect, radius float32, tr *music.Track, showText bool) {
-	pal := trackPosterPalette(tr)
+	pal := activePosterPalette(tr)
 	p.Clip(r, radius, func() {
 		p.FillGradient(r, ui.LinearGradient{
 			Angle: 142,

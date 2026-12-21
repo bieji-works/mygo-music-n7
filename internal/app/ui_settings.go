@@ -561,6 +561,14 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 	})
 
 	add("experiments", T("Experiments"), iconFlask, func(row settingsRow, block settingsBlock) {
+		row(T("Christmas Limited Theme"), T("Midnight pine, champagne gold, velvet berry accents and gentle snowfall. Enabled by default and automatically reverts after Jan 3, 2027."), func() {
+			on := a.christmasOn()
+			if ui.Switch(c.Key("christmas-theme"), &on).Label(T("Christmas Limited Theme")).Changed() {
+				v := on
+				s.ChristmasTheme = &v
+				a.changed()
+			}
+		})
 		row(T("Smoke on the Progress Bar"), T("The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power."), func() {
 			if ui.Switch(c.Key("smoke"), &s.Smoke).Label(T("Smoke on the Progress Bar")).Changed() {
 				a.changed()

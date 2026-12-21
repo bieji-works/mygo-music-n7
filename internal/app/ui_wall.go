@@ -408,7 +408,11 @@ func (a *app) wallTile(c *ui.Context, tr *music.Track, i int, x float32, playing
 		if playing {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Border(2, white.Alpha(0.9)).PassThrough()
 		} else if previewed {
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Border(2, a.pal.accent.Mix(white, 0.45)).PassThrough()
+			ring := a.pal.accent.Mix(white, 0.45)
+			if a.christmasOn() {
+				ring = christmasGold
+			}
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(12).Border(2, ring).PassThrough()
 		}
 	})
 }

@@ -5,7 +5,7 @@ export default ({ command }: { command: string }) => ({
   name: "MyGo Music",
   identifier: "cn.kuwo.kwmusiccar",
   slug: "mygo-music",
-  version: "0.1.17",
+  version: "0.1.18",
   out: "build",
   urlSchemes: [command === "dev" ? "mygo-music-dev" : "mygo-music"],
   updates: {
@@ -14,7 +14,7 @@ export default ({ command }: { command: string }) => ({
   },
   android: {
     minSdk: 26,
-    versionCode: 187,
+    versionCode: 188,
     permissions: ["READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_AUDIO", "ACCESS_NETWORK_STATE", "REQUEST_INSTALL_PACKAGES"],
   },
   macos: {

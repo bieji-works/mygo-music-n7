@@ -393,6 +393,9 @@ func (a *app) transport(c *ui.Context, color, dim, on ui.Color, size float32) {
 	if a.pal.dark || color == white {
 		discBg, discFg = ui.Hex("#f6f7fa"), ui.Hex("#101218")
 	}
+	if a.christmasOn() {
+		discBg, discFg = christmasBerry, christmasSnow
+	}
 	ui.Row(c).Gap(size * 0.55).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		shuffle := dim
 		if pl.Shuffle() {
@@ -519,11 +522,17 @@ func (a *app) playerBar(c *ui.Context) {
 		})
 
 		// Controls over the progress.
+		scrubFill := p.text.Alpha(0.85)
+		scrubSmoke := p.accent
+		if a.christmasOn() {
+			scrubFill = christmasGold
+			scrubSmoke = christmasGold
+		}
 		ui.Column(c).Width(ctrlW).Shrink(1).MinWidth(ctrlMinW).Gap(2).AlignItems(ui.Stretch).Children(func() {
 			a.transport(c, p.text, p.muted, p.accent, transportSize)
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
 				ui.Text(c, clock(pl.Position())).FontSize(timeSize).FontFeatures("tnum").TextColor(p.muted).Width(timeW).TextAlign(ui.End)
-				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, p.text.Alpha(0.85), scrubH, p.accent).Grow(1)
+				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, scrubFill, scrubH, scrubSmoke).Grow(1)
 				ui.Text(c, clock(pl.Duration())).FontSize(timeSize).FontFeatures("tnum").TextColor(p.muted).Width(timeW)
 			})
 		})

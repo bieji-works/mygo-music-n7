@@ -30,7 +30,13 @@ func (a *app) view(c *ui.Context) {
 		}
 	}
 	t := *c.Theme()
-	a.pal = paletteFor(&t)
+	xmas := a.christmasOn()
+	christmasPosterOn = xmas
+	if xmas {
+		a.pal = christmasPaletteFor(&t)
+	} else {
+		a.pal = paletteFor(&t)
+	}
 	p := a.pal
 	useAccent(&t, p)
 	t.Selection = p.accent.Alpha(0.3)
@@ -84,19 +90,26 @@ func (a *app) view(c *ui.Context) {
 			ui.Box(c.Key("main")).Grow(1).Background(p.bg).Children(func() {
 				if p.dark {
 					glow := ui.Oklch(0.45, 0.08, 255)
-					if a.pl.Current() != nil && a.npArt != nil && !a.npArt.failed {
+					if xmas {
+						glow = ui.Hex("#1e523e")
+					} else if a.pl.Current() != nil && a.npArt != nil && !a.npArt.failed {
 						glow = a.npArt.tint
 					}
 					ui.Box(c.Key("ambient-top")).Absolute().Top(0).Left(0).Right(0).Height(260).PassThrough().Draw(func(painter *ui.Painter, r ui.Rect) {
 						painter.FillGradient(r, ui.LinearGradient{
 							Angle: 180,
 							Oklab: true,
-							From:  glow.Alpha(0.14),
+							From:  glow.Alpha(0.18),
 							To:    ui.Transparent,
 						}, 0)
 					})
 				}
 				a.content(c)
+				if xmas {
+					ui.Box(c.Key("main-snow")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(painter *ui.Painter, r ui.Rect) {
+						drawChristmasSnow(painter, r, 0.45)
+					})
+				}
 				// The bars float over the page, which scrolls under them:
 				// positioned, they paint over it.
 				a.pageTop(c)
@@ -263,6 +276,9 @@ func (a *app) sidebar(c *ui.Context) {
 	// the title bar it reaches up into would.
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Children(func() {
 		a.sourceSwitcher(c)
+		if a.christmasOn() {
+			ui.Row(c).Padding(0, 4, 2, 4).Children(func() { a.christmasBadge(c) })
+		}
 		if a.can("search") {
 			a.searchField(c)
 		}

@@ -26,9 +26,9 @@ var genericAlbumNames = map[string]bool{
 	"unknown": true, "unknown album": true, "single": true, "singles": true,
 	"demo": true, "various": true, "various artists": true, "collection": true,
 	"best": true, "greatest hits": true, "music": true, "download": true,
-	"精选": true, "精选集": true, "合集": true, "单曲": true, "车载": true,
-	"车载音乐": true, "抖音": true, "抖音热歌": true, "无损": true, "未知专辑": true,
-	"未知": true, "本地音乐": true, "下载": true, "网络歌曲": true, "流行": true,
+	"\u7cbe\u9009": true, "\u7cbe\u9009\u96c6": true, "\u5408\u96c6": true, "\u5355\u66f2": true, "\u8f66\u8f7d": true,
+	"\u8f66\u8f7d\u97f3\u4e50": true, "\u6296\u97f3": true, "\u6296\u97f3\u70ed\u6b4c": true, "\u65e0\u635f": true, "\u672a\u77e5\u4e13\u8f91": true,
+	"\u672a\u77e5": true, "\u672c\u5730\u97f3\u4e50": true, "\u4e0b\u8f7d": true, "\u7f51\u7edc\u6b4c\u66f2": true, "\u6d41\u884c": true,
 }
 
 func isGenericAlbumName(s string) bool {
@@ -39,7 +39,7 @@ func isGenericAlbumName(s string) bool {
 	return genericAlbumNames[clean]
 }
 
-var versionTags = []string{"dj", "remix", "live", "伴奏", "instrumental", "karaoke", "纯音乐", "翻唱"}
+var versionTags = []string{"dj", "remix", "live", "\u4f34\u594f", "instrumental", "karaoke", "\u7eaf\u97f3\u4e50", "\u7ffb\u5531"}
 
 func versionMismatchPenalty(want, cand string) int {
 	lw, lc := strings.ToLower(want), strings.ToLower(cand)

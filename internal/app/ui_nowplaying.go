@@ -264,9 +264,15 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		tint = shown.tint
 	}
 	accent := tint.Mix(white, 0.45)
+	if a.christmasOn() {
+		accent = tint.Mix(christmasGold, 0.48)
+	}
 
 	// Near the bar, the card is only its cover, the rest gone clear.
 	bg := ui.Hex("#0b0b0d")
+	if a.christmasOn() {
+		bg = christmasPine
+	}
 	if t := a.npT; t < 1 && !a.npStill {
 		bg = bg.Alpha(smoothstep(0, 0.35, t))
 	}
@@ -300,6 +306,11 @@ func (a *app) nowPlayingView(c *ui.Context) {
 				TransformOrigin((from.X+from.W/2)/w, (from.Y+from.H/2)/h).Scale(s, s)
 		}
 		bloom.Children(func() { a.backdrop(c, shown, tint) })
+		if a.christmasOn() {
+			ui.Box(c.Key("np-snow")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(painter *ui.Painter, r ui.Rect) {
+				drawChristmasSnow(painter, r, 0.62)
+			})
+		}
 		// Over the backdrop, which is positioned too: positioned elements
 		// paint over those in the flow.
 		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() { a.nowPlayingBody(c, tr, art, accent, w, h, pointerIn) })
@@ -634,7 +645,13 @@ func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.C
 		}
 		scrubWrap := ui.Box(c.Key("stage-scrub-wrap")).AnimatePose(scrubPose, ui.Animation{Duration: 220 * time.Millisecond})
 		scrubWrap.Children(func() {
-			a.npRise(a.scrubber(c.Key("stage-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 18, accent.Mix(white, 0.35)), 2)
+			fill := white.Alpha(0.9)
+			smoke := accent.Mix(white, 0.35)
+			if a.christmasOn() {
+				fill = christmasGold
+				smoke = christmasGold
+			}
+			a.npRise(a.scrubber(c.Key("stage-scrub"), &a.npScrub, white.Alpha(0.18), fill, 18, smoke), 2)
 		})
 		controls := ui.Row(c.Key("stage-controls")).Gap(14).AlignItems(ui.Center)
 		if !shown {
