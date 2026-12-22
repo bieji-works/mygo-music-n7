@@ -464,6 +464,11 @@ func (a *app) playerBar(c *ui.Context) {
 	controls := 3*(sideIconSize+16) + 2*sideGap // lyrics, queue and the speaker
 	dock := ui.Row(c.Key("player-dock")).Absolute().Left(14).Right(14).Bottom(8).Height(dockH).PaddingX(dockPadX).Gap(dockGap).
 		Radius(dockRadius).AlignItems(ui.Center).Background(dockBg).Border(0.5, p.rim).Shadow(0, 10, 28, -6, p.cardShade)
+	if a.christmasOn() {
+		dock.Draw(func(painter *ui.Painter, r ui.Rect) {
+			drawFairyLights(painter, r, painter.Now(), 0.90)
+		})
+	}
 	dock.Children(func() {
 		// What plays.
 		ui.Row(c).Grow(1).Basis(0).MinWidth(150).Children(func() {

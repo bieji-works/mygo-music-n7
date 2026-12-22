@@ -107,8 +107,9 @@ func (a *app) view(c *ui.Context) {
 				a.content(c)
 				if xmas {
 					ui.Box(c.Key("main-snow")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(painter *ui.Painter, r ui.Rect) {
-						drawChristmasSnow(painter, r, 0.45)
+						drawChristmasSnow(painter, r, 0.52)
 					})
+					a.christmasSantaFlyby(c, 0.85)
 				}
 				// The bars float over the page, which scrolls under them:
 				// positioned, they paint over it.
@@ -125,6 +126,7 @@ func (a *app) view(c *ui.Context) {
 	a.carUpdateDialog(c)
 	a.carDisclaimerDialog(c)
 	a.localDeleteDialog(c)
+	a.christmasSplashOverlay(c)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""

@@ -308,8 +308,10 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		bloom.Children(func() { a.backdrop(c, shown, tint) })
 		if a.christmasOn() {
 			ui.Box(c.Key("np-snow")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(painter *ui.Painter, r ui.Rect) {
-				drawChristmasSnow(painter, r, 0.62)
+				drawChristmasSnow(painter, r, 0.65)
+				drawPineForest(painter, ui.Rect{X: r.X, Y: r.Y + r.H - 86, W: r.W, H: 86}, 0.35, painter.Now())
 			})
+			a.christmasSantaFlyby(c, 0.78)
 		}
 		// Over the backdrop, which is positioned too: positioned elements
 		// paint over those in the flow.

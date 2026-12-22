@@ -480,6 +480,7 @@ var zhCN = map[string]string{
 	"No songs found for “%s”":                                       "未找到“%s”相关歌曲",
 	"Tap again to play":                                             "再点播放",
 	"Merry Christmas":                                               "圣诞快乐",
+	"Tap anywhere to enter":                                         "轻点任意处进入",
 	"Christmas Limited Theme":                                       "圣诞限定主题",
 	"Midnight pine, champagne gold, velvet berry accents and gentle snowfall. Enabled by default and automatically reverts after Jan 3, 2027.": "深松绿、香槟金、丝绒莓红配色与轻柔飘雪；默认开启，2027年1月3日后自动恢复原版，也可随时手动开关",
 }

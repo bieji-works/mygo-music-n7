@@ -170,6 +170,7 @@ type app struct {
 	updates     bool  // the update plugin is used (useUpdater)
 
 	carUpdate        carUpdateState
+	xmas             christmasState
 	voiceGen         int
 	localDelete      localDeleteDialog
 	localLyricsBusy  map[string]bool
