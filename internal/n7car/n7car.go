@@ -34,6 +34,21 @@ func InstallAPK(ctx context.Context, apkPath string) (needsPermission bool, err 
 	return res.NeedsPermission, err
 }
 
+// ShowWebSplash displays a fullscreen WebView splash page (such as the 3D
+// Galaxy Christmas Tree) on Android and returns after it finishes or the user
+// taps Skip. It returns shown=false when the page fails to load or times out.
+func ShowWebSplash(ctx context.Context, url string, duration time.Duration) (shown bool, err error) {
+	var res struct {
+		Shown bool `json:"shown"`
+	}
+	ms := duration.Milliseconds()
+	if ms <= 0 {
+		ms = 8000
+	}
+	err = Call(ctx, "splash", map[string]any{"url": url, "durationMs": ms}, &res)
+	return res.Shown, err
+}
+
 // OnVoice registers fn to receive BYD AutoVoice commands beyond basic transport controls.
 func OnVoice(fn func(method, params string)) {
 	mygo.Native("n7car").On("voice", func(data []byte) {

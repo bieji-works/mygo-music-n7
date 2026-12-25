@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"mygo-music/internal/n7car"
 )
 
 // christmasCutoff is the exclusive end of the temporary Christmas edition:
@@ -22,17 +25,20 @@ var (
 )
 
 const (
-	xmasSplashDuration = 3000 * time.Millisecond
-	xmasSplashFade     = 600 * time.Millisecond
-	xmasFlybyDuration  = 6500 * time.Millisecond
-	xmasFlybyInterval  = 28 * time.Second
+	xmasSplashDuration    = 3000 * time.Millisecond
+	xmasSplashFade        = 600 * time.Millisecond
+	xmasFlybyDuration     = 6500 * time.Millisecond
+	xmasFlybyInterval     = 28 * time.Second
+	galaxyTreeSplashURL   = "https://zwxll.github.io/galaxy-christmas-tree/"
+	galaxyTreeSplashTimer = 8500 * time.Millisecond
 )
 
 type christmasState struct {
-	splashStart     time.Time
-	splashDismissed bool
-	flybyStart      time.Time
-	flybyTrack      string
+	splashStart      time.Time
+	splashDismissed  bool
+	webSplashStarted bool
+	flybyStart       time.Time
+	flybyTrack       string
 }
 
 // christmasEnabled reports whether the Christmas limited theme should render.
@@ -352,9 +358,28 @@ func (a *app) christmasBadge(c *ui.Context) {
 }
 
 // christmasSplashOverlay renders a full-screen festive welcome screen when the
-// app launches during the Christmas window. Tap anywhere to enter immediately.
+// app launches during the Christmas window. On Android, it plays the interactive
+// 3D Galaxy Christmas Tree WebView splash with a Skip button and auto-enters
+// when finished (falling back to the native Santa splash if offline).
 func (a *app) christmasSplashOverlay(c *ui.Context) {
-	if !a.christmasOn() || a.win == nil || a.xmas.splashDismissed {
+	if !a.christmasOn() || a.win == nil {
+		return
+	}
+	if runtime.GOOS == "android" && n7car.Available() && !a.xmas.webSplashStarted {
+		a.xmas.webSplashStarted = true
+		a.xmas.splashDismissed = true
+		go func() {
+			shown, err := n7car.ShowWebSplash(context.Background(), galaxyTreeSplashURL, galaxyTreeSplashTimer)
+			if err != nil || !shown {
+				a.post(func() {
+					a.xmas.splashStart = time.Time{}
+					a.xmas.splashDismissed = false
+				})
+			}
+		}()
+		return
+	}
+	if a.xmas.splashDismissed {
 		return
 	}
 	now := c.Now()

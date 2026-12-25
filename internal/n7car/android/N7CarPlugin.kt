@@ -27,14 +27,24 @@ import android.os.Build
 import android.os.Parcel
 import android.provider.Settings
 import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Button
+import android.widget.TextView
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -349,6 +359,7 @@ class N7CarPlugin : MyGoPlugin {
                 reply.success(null)
             }
             "signin" -> signIn(args, reply)
+            "splash" -> showWebSplash(args, reply)
             "proxy" -> systemProxy(reply)
             "installApk" -> installApk(args, reply)
             else -> reply.failure(PluginFailure("UnknownMethod", method))
@@ -431,6 +442,182 @@ class N7CarPlugin : MyGoPlugin {
         }
         web.loadUrl(url)
         handler.postDelayed(poll, 500)
+    }
+
+    private fun showWebSplash(args: JSONObject, reply: PluginReply) {
+        val activity = PluginHost.activity ?: run {
+            reply.success(mapOf("shown" to false, "reason" to "no_activity"))
+            return
+        }
+        val url = args.optString("url").trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            reply.success(mapOf("shown" to false, "reason" to "invalid_url"))
+            return
+        }
+        val durationMs = args.optLong("durationMs", 8000L).coerceIn(2500L, 20000L)
+        val loadTimeoutMs = args.optLong("loadTimeoutMs", 6000L).coerceIn(2000L, 12000L)
+        val dm = activity.resources.displayMetrics
+        fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), dm).toInt()
+
+        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(activity).apply {
+            setBackgroundColor(Color.parseColor("#050308"))
+        }
+
+        val web = WebView(activity).apply {
+            setBackgroundColor(Color.parseColor("#050308"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+        }
+
+        val loadingLabel = TextView(activity).apply {
+            text = "正在点亮星河圣诞树…"
+            setTextColor(Color.parseColor("#e8c57a"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            alpha = 0.85f
+        }
+
+        val skipBg = GradientDrawable().apply {
+            setColor(Color.argb(128, 12, 16, 22))
+            cornerRadius = dp(999).toFloat()
+            setStroke(dp(1), Color.argb(110, 232, 197, 122))
+        }
+        val skipBtn = Button(activity).apply {
+            text = "跳过"
+            setTextColor(Color.parseColor("#f7f4ec"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isAllCaps = false
+            background = skipBg
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            minWidth = 0
+            minHeight = 0
+        }
+
+        root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(loadingLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        root.addView(skipBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(24)
+            rightMargin = dp(28)
+        })
+        dialog.setContentView(root)
+        dialog.setCancelable(true)
+
+        val handler = Handler(Looper.getMainLooper())
+        var done = false
+        var pageReady = false
+        var countdownStarted = false
+
+        fun finish(shown: Boolean, skipped: Boolean, reason: String = "") {
+            if (done) return
+            done = true
+            handler.removeCallbacksAndMessages(null)
+            runCatching {
+                web.stopLoading()
+                web.loadUrl("about:blank")
+                dialog.dismiss()
+                web.destroy()
+            }
+            val res = mutableMapOf<String, Any>("shown" to shown, "skipped" to skipped)
+            if (reason.isNotEmpty()) res["reason"] = reason
+            reply.success(res)
+        }
+
+        val hideChromeJs = """
+            (function() {
+              if (!document.getElementById('mygo-splash-style')) {
+                var st = document.createElement('style');
+                st.id = 'mygo-splash-style';
+                st.textContent = '.toolbar, .toolbar-restore, .sound-toggle, .landscape-toggle, .status, #make-own-tree, .hint { display: none !important; opacity: 0 !important; pointer-events: none !important; }';
+                (document.head || document.documentElement).appendChild(st);
+              }
+              if (!window.__mygoSplashAudioTried) {
+                window.__mygoSplashAudioTried = true;
+                var tryPlay = function() {
+                  var b = document.getElementById('btn-sound');
+                  if (b && b.classList.contains('pending')) b.click();
+                  document.querySelectorAll('audio').forEach(function(a) {
+                    a.muted = false;
+                    var p = a.play();
+                    if (p && p.catch) p.catch(function(){});
+                  });
+                };
+                tryPlay();
+                setTimeout(tryPlay, 400);
+                setTimeout(tryPlay, 1200);
+              }
+            })();
+        """.trimIndent()
+
+        fun startCountdown() {
+            if (countdownStarted || done) return
+            countdownStarted = true
+            loadingLabel.visibility = View.GONE
+            val endAt = android.os.SystemClock.uptimeMillis() + durationMs
+            val tick = object : Runnable {
+                override fun run() {
+                    if (done) return
+                    val leftMs = endAt - android.os.SystemClock.uptimeMillis()
+                    if (leftMs <= 0L) {
+                        finish(shown = true, skipped = false)
+                        return
+                    }
+                    val secs = ((leftMs + 999L) / 1000L).toInt()
+                    skipBtn.text = "跳过  ${secs}s"
+                    handler.postDelayed(this, 250L)
+                }
+            }
+            handler.post(tick)
+        }
+
+        web.webChromeClient = WebChromeClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageCommitVisible(view: WebView?, commitUrl: String?) {
+                view?.evaluateJavascript(hideChromeJs, null)
+            }
+            override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                if (done || finishedUrl == "about:blank") return
+                pageReady = true
+                view?.evaluateJavascript(hideChromeJs, null)
+                startCountdown()
+            }
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true && !pageReady) {
+                    finish(shown = false, skipped = false, reason = "error")
+                }
+            }
+        }
+
+        skipBtn.setOnClickListener { finish(shown = true, skipped = true) }
+        dialog.setOnCancelListener { finish(shown = true, skipped = true) }
+
+        dialog.show()
+        // Keep fullscreen immersive on car head unit if available.
+        runCatching {
+            @Suppress("DEPRECATION")
+            dialog.window?.decorView?.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+        }
+
+        handler.postDelayed({
+            if (!pageReady && !done) {
+                finish(shown = false, skipped = false, reason = "timeout")
+            }
+        }, loadTimeoutMs)
+
+        web.loadUrl(url)
     }
 
     private fun installApk(args: JSONObject, reply: PluginReply) {
